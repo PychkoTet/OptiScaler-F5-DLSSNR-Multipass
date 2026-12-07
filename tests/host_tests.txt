@@ -4,7 +4,9 @@
 # Tests that make a device use WARP (no GPU on the runner). Run ./tools/run_host_tests.ps1 -All to
 # see which other tests already pass and can be added.
 
+baba_sharpen_gpu
 deferred_module_scan_smoke
+di_filter_smoke
 drs_caller_rule_smoke
 dxvk_output_order_smoke
 exe_tls_callbacks_smoke
@@ -35,6 +37,7 @@ nr_colour_encoding_smoke
 nr_contexts_smoke
 nr_depth_fade_smoke
 nr_detail_reuse_smoke
+nr_dxvk_swapchain_rule_smoke
 nr_edit_cache_smoke
 nr_exposure_adapt_smoke
 nr_exposure_auto_smoke
@@ -44,10 +47,12 @@ nr_exposure_found_blend_smoke
 nr_exposure_match_smoke
 nr_exposure_meter_smoke
 nr_exposure_scan_record_smoke
+nr_exposure_scan_gate_smoke
 nr_exposure_scan_shape_smoke
 nr_exposure_state_smoke
 nr_finished_gate_smoke
 nr_finished_queue_smoke
+nr_finished_dx11_rules_smoke
 nr_finished_vk_rules_smoke
 nr_follow_game_smoke
 nr_game_scale_smoke
@@ -100,12 +105,15 @@ relative_path_rule_smoke
 retired_features_smoke
 sdr_to_hdr_plan_smoke
 sdr_to_hdr_rules_smoke
+sharpen_deferred_barriers_gpu
 status_page_rules_smoke
 swapchain_create_rule_smoke
 ue_low_latency_input_smoke
 vulkan_route_rule_smoke
 xefg_dynamic_count_smoke
 xess_ue_decode_smoke
+model_tap_core_smoke
+model_tap_gen_smoke
 nr_profiles_smoke -- OptiScaler\Config.cpp
 
 # Shader tests: compile the live shader (D3DCompile, WARP) and check its answers
@@ -119,6 +127,16 @@ nr_native_blend_shader_smoke -- OptiScaler\shaders\dlssnr\precompile\dlssnr.hlsl
 # nr_residual_compare_shader_smoke -- OptiScaler\shaders\dlssnr\precompile\dlssnr.hlsl
 # nr_skin_shader_smoke -- OptiScaler\shaders\dlssnr\precompile\dlssnr.hlsl
 nr_detail_stats_shader_smoke -- OptiScaler\shaders\dlssnr\precompile\dlssnr_detail_stats.hlsl
+nr_skin_mask_smoke
+nr_skin_plausible_smoke
+nr_skin_mask_gpu
+nr_region_look_smoke
+nr_region_look_gpu
+nr_skin_stability_smoke
+nr_skin_stability_gpu
+nr_skin_scatter_smoke
+nr_skin_scatter_gpu
+nr_skin_mask_shader_smoke -- OptiScaler\shaders\dlssnr\precompile\dlssnr.hlsl --host
 
 # Not run yet (follow-ups):
 # - nr_interpass_clamp_smoke, nr_multipass_feedback_smoke, nr_skin_shader_smoke crash (0xC0000005) on
