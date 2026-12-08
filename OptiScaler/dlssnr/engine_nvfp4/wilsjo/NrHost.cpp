@@ -197,7 +197,7 @@ std::shared_ptr<Records> RecordsFor(ID3D12Device* device, const fs::path& folder
     Check(upload->Map(0, nullptr, &mapped), "record upload map");
     memset(mapped, 0, size_t(bytes));
     memcpy(mapped, blob.data(), blob.size());
-    memcpy(static_cast<unsigned char*>(mapped) + r->blendAt, &kBlendWeight, 2);
+    memcpy(static_cast<unsigned char*>(mapped) + r->blendAt, &r->blendWeight, 2);
     upload->Unmap(0, nullptr);
     NrWeightUpload::Copy(device, r->buffer.Get(), upload.Get(), bytes, D3D12_RESOURCE_STATE_COMMON);
     d.records[bin.string()] = r;

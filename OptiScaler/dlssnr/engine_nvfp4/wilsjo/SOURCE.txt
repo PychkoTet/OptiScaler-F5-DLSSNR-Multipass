@@ -11,6 +11,7 @@ Copied     : 2026-12-08, byte for byte, then two small edits of ours (below). Ev
 
 Our edits: RTX 20. NrHost.cpp (IsTuring, the code choice and "fits") and NrHostPlan.h (the .sm75.cubin ending) let the INT8
 engine run sm75 kernels on RTX 20. NrHost.h / NrHost.cpp: Options::fixes, a folder whose kernel files win over his.
+NrHostPlan.h / NrHost.cpp: a "blendweight <float16 hex>" line in a records list (Model B's value differs from Model A's).
 --take-host drops these edits: put them back after an update.
 
 Where each file lives in that repository

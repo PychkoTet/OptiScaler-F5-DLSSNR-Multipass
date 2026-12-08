@@ -567,6 +567,7 @@ inline void FrameParameters(LaunchFields& l, const Geometry& geo, const Grades& 
 }
 struct RecordLayout {
     uint64_t blendAt = 0;
+    uint16_t blendWeight = kBlendWeight;
     std::map<int, std::pair<uint64_t, std::string>> offsets;
     std::map<int, uint64_t> bytes;
     void Read(const fs::path& txt, const fs::path& bin, const std::vector<unsigned char>& blob) {
@@ -577,7 +578,13 @@ struct RecordLayout {
             while (std::getline(file, line)) {
                 std::istringstream w(line);
                 std::string key;
-                if (!(w >> key) || key != "launch") continue;
+                if (!(w >> key)) continue;
+                if (key == "blendweight") {       // float16 bits; a network other than Model A has its own
+                    unsigned v = 0;
+                    if (!(w >> std::hex >> v) || v > 0xffff) Fail("invalid blendweight in " + txt.string());
+                    blendWeight = uint16_t(v);
+                }
+                if (key != "launch") continue;
                 int n = 0;
                 if (!(w >> n) || n < 0 || n > 65535) Fail("invalid launch index in " + txt.string());
                 std::string name;
