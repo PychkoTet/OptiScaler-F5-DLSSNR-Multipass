@@ -3785,8 +3785,9 @@ bool DlssNr_Dx12::DispatchPostLut(ID3D12GraphicsCommandList* InCmdList, ID3D12Re
                               _postLutTextureKey))
         return false;
 
-    return DispatchLutWith(InCmdList, InSource, OutTarget, Width, Height, _postLut.strength, InputEncoding,
-                           ColourIsLinearHdr, White, ExposureTex, _postLut.baked, _postLutTexture);
+    const float strength = _postLut.strength * DlssNr::PostLutStackStrength(*Config::Instance());
+    return DispatchLutWith(InCmdList, InSource, OutTarget, Width, Height, strength, InputEncoding, ColourIsLinearHdr,
+                           White, ExposureTex, _postLut.baked, _postLutTexture);
 }
 
 void DlssNr_Dx12::ReleasePostLut()
