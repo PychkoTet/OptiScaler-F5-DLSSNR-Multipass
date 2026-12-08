@@ -525,13 +525,26 @@ inline std::string FilesFromLine(const Manifest& m, FilesState state)
            " (copy only its OptiScaler\\" + m.filesFrom + " folder)";
 }
 
+// An INT8 set whose list has sm75 kernels runs on RTX 20 too (the host has no other engine for those cards)
+inline bool HasRtx20Code(const Manifest& m)
+{
+    if (m.kind != Kind::Int8)
+        return false;
+    for (const auto& f : m.files)
+        if (f.path.ends_with(".sm75.cubin"))
+            return true;
+    return false;
+}
+
 // Why the engine cannot run on this GPU, by its name and vendor ("RTX 20", "RTX 30", "RTX 40", "GTX", "a non-NVIDIA
 // GPU"), or empty when it may. NVFP4 needs an RTX 50; INT8 and FP8 run on RTX 30, 40 and 50 (the lists name the code:
 // sm86 for RTX 30, sm89 for RTX 40, where the shared helper file falls back to sm86, sm120 for RTX 50). A vendor id of
 // 0 means unknown. A name this does not know is tried (workstation cards such as "RTX A4000" are Ampere). Turing cards
 // named "Quadro RTX nnnn" and "TITAN RTX" are RTX 20, the mobile "RTX 2050" is Ampere (RTX 30), and "RTX 2000 Ada"
 // style names are Ada (RTX 40).
-inline std::string GpuRefusal(const std::string& adapterName, Kind kind = Kind::Nvfp4, unsigned vendorId = 0)
+// `rtx20` = the set carries RTX 20 code (HasRtx20Code), so a Turing card may run it.
+inline std::string GpuRefusal(const std::string& adapterName, Kind kind = Kind::Nvfp4, unsigned vendorId = 0,
+                              bool rtx20 = false)
 {
     if (vendorId != 0 && vendorId != 0x10DE)
         return "a non-NVIDIA GPU";
@@ -541,7 +554,7 @@ inline std::string GpuRefusal(const std::string& adapterName, Kind kind = Kind::
     if (n.find("GTX") != std::string::npos)
         return "GTX";
     if (n.find("QUADRO RTX") != std::string::npos || n.find("TITAN RTX") != std::string::npos)
-        return "RTX 20";
+        return rtx20 ? std::string() : "RTX 20";
     size_t at = n.find("RTX ");
     if (at == std::string::npos)
         return {};
@@ -554,7 +567,7 @@ inline std::string GpuRefusal(const std::string& adapterName, Kind kind = Kind::
         int family = (n[at] - '0') * 10 + (n[at + 1] - '0');
         if (family == 20 && n[at + 2] == '5' && n[at + 3] == '0')
             family = 30; // RTX 2050 (mobile) is an Ampere part
-        if (family == 20 || (kind == Kind::Nvfp4 && (family == 30 || family == 40)))
+        if ((family == 20 && !rtx20) || (kind == Kind::Nvfp4 && (family == 30 || family == 40)))
             return "RTX " + std::to_string(family);
     }
     return {};

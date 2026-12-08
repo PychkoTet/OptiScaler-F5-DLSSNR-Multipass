@@ -292,6 +292,19 @@ int main()
         CHECK(GpuRefusal("NVIDIA GeForce RTX 2060", Kind::Int8) == "RTX 20" && GpuRefusal("NVIDIA GeForce RTX 2070 SUPER", Kind::Fp8) == "RTX 20");
         CHECK(GpuRefusal("Quadro RTX 4000", Kind::Int8) == "RTX 20" && GpuRefusal("NVIDIA Quadro RTX 5000", Kind::Fp8) == "RTX 20");
         CHECK(GpuRefusal("NVIDIA TITAN RTX", Kind::Int8) == "RTX 20");
+        // A set with RTX 20 kernels (INT8 only) takes those cards, still no GTX
+        CHECK(GpuRefusal("NVIDIA GeForce RTX 2060", Kind::Int8, 0x10DE, true).empty() && GpuRefusal("NVIDIA TITAN RTX", Kind::Int8, 0x10DE, true).empty());
+        CHECK(GpuRefusal("NVIDIA GeForce GTX 1660", Kind::Int8, 0x10DE, true) == "GTX");
+        {
+            Manifest m;
+            m.kind = Kind::Int8;
+            m.files.push_back({ "int8/a.sm86.cubin" });
+            CHECK(!HasRtx20Code(m));
+            m.files.push_back({ "int8/a.sm75.cubin" });
+            CHECK(HasRtx20Code(m));
+            m.kind = Kind::Fp8;
+            CHECK(!HasRtx20Code(m));
+        }
         CHECK(GpuRefusal("NVIDIA RTX A4000", Kind::Int8).empty() && GpuRefusal("NVIDIA RTX 2000 Ada Generation", Kind::Fp8).empty());
         CHECK(GpuRefusal("AMD Radeon RX 7900", Kind::Int8, 0x1002) == "a non-NVIDIA GPU");
         CHECK(GpuRefusal("Intel(R) Arc(TM) B580", Kind::Nvfp4, 0x8086) == "a non-NVIDIA GPU");

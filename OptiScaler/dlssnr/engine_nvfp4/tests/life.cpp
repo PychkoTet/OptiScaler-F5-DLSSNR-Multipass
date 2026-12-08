@@ -99,6 +99,7 @@ bool Load(const wchar_t* path)
 
 static std::string gArena;
 static bool gVerbose = false;
+static std::wstring gRef; // --ref: the picture to compare the output of --mode run with
 static void LogLine(const char* l)
 {
     if (gVerbose)
@@ -1586,6 +1587,33 @@ static int ModeRun(Gpu& g, const wchar_t* pack, int set, UINT w, UINT h, int fra
         fwrite(outRgb.data(), 4, outRgb.size(), f);
         fclose(f);
     }
+    if (!gRef.empty())
+    {
+        std::vector<float> ref(outRgb.size());
+        FILE* f = nullptr;
+        _wfopen_s(&f, gRef.c_str(), L"rb");
+        const bool whole = f && fread(ref.data(), 4, ref.size(), f) == ref.size();
+        if (f)
+            fclose(f);
+        double sum = 0, worst = 0;
+        size_t notNumbers = 0;
+        for (size_t i = 0; i < ref.size(); ++i)
+        {
+            if (!std::isfinite(outRgb[i]))
+            {
+                ++notNumbers;
+                continue;
+            }
+            const double d = std::clamp(outRgb[i], 0.f, 1.f) - std::clamp(ref[i], 0.f, 1.f);
+            sum += d * d;
+            worst = std::max(worst, std::abs(d));
+        }
+        if (whole)
+            printf("PICTURE: %.1f dB to the reference, largest difference %.4f, bad values %zu\n",
+                   -10 * std::log10(std::max(sum / (double) ref.size(), 1e-12)), worst, notNumbers);
+        else
+            printf("PICTURE: the reference file could not be read\n");
+    }
     // times
     uint64_t* ts = nullptr;
     t.readback->Map(0, nullptr, (void**) &ts);
@@ -1803,7 +1831,7 @@ static bool PrepareSet(const std::filesystem::path& os, const std::string& name,
         say("refused");
         return false;
     }
-    st.gpuRefusal = GpuRefusal(gpuName, m.kind, 0x10DE);
+    st.gpuRefusal = GpuRefusal(gpuName, m.kind, 0x10DE, HasRtx20Code(m));
     st.filesFrom = m.filesFrom;
     st.filesVersion = m.filesVersion;
     out.number = WeightsNumber(m, weights);
@@ -1935,6 +1963,8 @@ int wmain(int argc, wchar_t** argv)
             dds = nx();
         else if (a == L"--out")
             outFile = nx();
+        else if (a == L"--ref")
+            gRef = nx();
         else if (a == L"--csv")
             csv = nx();
         else if (a == L"--plugins")

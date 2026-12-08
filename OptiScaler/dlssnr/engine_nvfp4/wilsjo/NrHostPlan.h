@@ -330,7 +330,7 @@ inline std::vector<int> ParseLaunchNumbers(const std::string& text) {
     return out;
 }
 inline std::string BaseName(std::string file) {
-    for (const char* ending : {".sm120.cubin", ".sm86.cubin", ".sm89.cubin", ".sm86.ptx.fatbin"}) {
+    for (const char* ending : {".sm120.cubin", ".sm86.cubin", ".sm89.cubin", ".sm75.cubin", ".sm86.ptx.fatbin"}) {
         const size_t n = strlen(ending);
         if (file.size() > n && file.compare(file.size() - n, n, ending) == 0) return file.substr(0, file.size() - n);
     }
@@ -424,6 +424,7 @@ inline void ReadFolder(const fs::path& folder, const std::string& code, Choices&
     if (!manifests) Fail("no *_manifest.txt in kernel folder " + folder.string());
 }
 inline std::string ModuleFile(const KernelChoice& c) {
+    if (c.code == "sm75") return c.file + ".sm75.cubin";
     if (c.code == "sm86") return c.file + ".sm86.cubin";
     if (c.code == "sm86ptx") return c.file + ".sm86.ptx.fatbin";
     if (c.code == "sm89") {
