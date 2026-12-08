@@ -1805,7 +1805,7 @@ static bool PrepareSet(const std::filesystem::path& os, const std::string& name,
     }
     st.gpuRefusal = GpuRefusal(gpuName, m.kind, 0x10DE);
     st.filesFrom = m.filesFrom;
-    st.hostVersion = m.hostVersion;
+    st.filesVersion = m.filesVersion;
     out.number = WeightsNumber(m, weights);
     out.kind = (int) m.kind;
     const auto probe = ProbeFilesFrom(os, m, out.number);

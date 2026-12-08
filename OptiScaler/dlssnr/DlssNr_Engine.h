@@ -532,7 +532,7 @@ inline EngineRules::EngineInput Input()
     in.damagedFile = s.damaged;
     in.filesRefusal = s.filesRefusal;
     in.filesFrom = s.manifest.filesFrom;
-    in.hostVersion = s.manifest.hostVersion;
+    in.filesVersion = s.manifest.filesVersion;
     in.dllFailed = s.dllFailed;
     in.dllReason = s.dllReason;
     in.createReason = Route().FailureReason();

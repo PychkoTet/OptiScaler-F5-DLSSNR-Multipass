@@ -37,6 +37,7 @@ git blob ids (git hash-object --no-filters):
   f51dd84ab9904b9f6f6cc7b06e570ae426de6512  dlssnr/NrPassBorrowTables.h
   f288702d2fa16d3cdf0035b15a9fcbc552cd88e7  LICENSE
 
-Updating to a newer version of that repository: replace these files with the new ones, update this file, make the new file
-lists (tools/make_engine_lists.py), rebuild, run the bench. The shim (../shim.cpp) is ours and must not need edits to
-these files; if it does, stop and report.
+Updating to a newer version of that repository: python tools/make_engine_lists.py shows what changed, --write makes the new
+file lists, and --take-host also replaces these files and updates this one (read the diff). Then rebuild and run the bench.
+The lists may be for a newer release than this source (files_version) when only his kernels or weights changed.
+The shim (../shim.cpp) is ours and must not need edits to these files; if it does, stop and report.
