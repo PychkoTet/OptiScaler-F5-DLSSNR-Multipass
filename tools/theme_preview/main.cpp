@@ -745,12 +745,12 @@ static void DrawFullWindow(const ThemeColours& colours, const CompactView::Look&
 
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar |
                              ImGuiWindowFlags_NoScrollWithMouse;
-    const bool framed = FullMenu::Before(!gFull.plain, look, lastSize, "OptiScaler", "v0.1.42 - game.exe - A Game With Any <Name> & More",
+    const bool framed = FullMenu::Before(!gFull.plain, look, lastSize, "F5", "v0.1.42 - game.exe - A Game With Any <Name> & More",
                                          flags);
     ImGui::SetNextWindowSizeConstraints({ 640.0f * scale, 420.0f * scale }, { screen.x * 0.95f, screen.y * 0.95f });
     ImGui::SetNextWindowSize(wanted, ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowPos({ 24.0f * scale, 24.0f * scale }, ImGuiCond_FirstUseEver);
-    const bool open = ImGui::Begin("OptiScaler v0.1.42 - game.exe - A Game", nullptr, flags);
+    const bool open = ImGui::Begin("F5 v0.1.42 - game.exe - A Game", nullptr, flags);
     FullMenu::Opened(open);
     gSeen.framed = framed;
 

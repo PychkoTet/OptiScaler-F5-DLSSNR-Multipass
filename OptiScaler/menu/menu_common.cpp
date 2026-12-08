@@ -11433,7 +11433,7 @@ void MenuCommon::RenderMainMenuWindow(RenderMenuContext& ctx)
     // Main menu window
     if (windowTitle.empty())
     {
-        windowTitle = StrFmt("%s - %s %s %s %s", VER_PRODUCT_NAME, state.gameExe.c_str(),
+        windowTitle = StrFmt("%s - %s %s %s %s", "F5 v" VER_PRODUCT_VERSION_STR, state.gameExe.c_str(),
                              state.gameName.empty() ? "" : StrFmt("- %s", state.gameName.c_str()).c_str(),
                              (state.detectedQuirks.size() > 0) ? "(Q)" : "", state.isOptiPatcherSucceed ? "(OP)" : "");
     }
@@ -11443,12 +11443,12 @@ void MenuCommon::RenderMainMenuWindow(RenderMenuContext& ctx)
     ImGuiWindowFlags framedFlags = mainFlags;
     if (config->ThemeFullMenu.value_or_default() && gThemeColours.has_value())
     {
-        const std::string frameInfo = windowTitle.rfind("OptiScaler ", 0) == 0 ? windowTitle.substr(11) : windowTitle;
-        FullMenu::Before(true, DrawLook(config, menuResScale, state.hdrOutputActive), lastWindowSize, "OptiScaler",
-                         frameInfo, framedFlags);
+        const std::string frameInfo = windowTitle.starts_with("F5 ") ? windowTitle.substr(3) : windowTitle;
+        FullMenu::Before(true, DrawLook(config, menuResScale, state.hdrOutputActive), lastWindowSize, "F5", frameInfo,
+                         framedFlags);
     }
     else
-        FullMenu::Before(false, CompactView::Look {}, lastWindowSize, "OptiScaler", std::string(), framedFlags);
+        FullMenu::Before(false, CompactView::Look {}, lastWindowSize, "F5", std::string(), framedFlags);
 
     const bool mainOpen = ImGui::Begin(windowTitle.c_str(), NULL, framedFlags);
     FullMenu::Opened(mainOpen);

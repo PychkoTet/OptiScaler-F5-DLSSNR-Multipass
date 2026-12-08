@@ -2,7 +2,7 @@
 <head><title>OptiScaler</title></head>
 <body data-model="panel">
   <div id="deco-1"></div><div id="deco-2"></div><div id="deco-3"></div><div id="deco-4"></div>
-  <div id="title"><span id="title-text">OptiScaler</span><span id="title-mark"></span></div>
+  <div id="title"><span id="title-text">F5</span><span id="title-mark"></span></div>
   <div id="fps">
     <span id="fps-real" class="num">{{real_fps}}</span><span class="unit">real</span>
     <span id="fps-arrow" data-if="generating"></span>
