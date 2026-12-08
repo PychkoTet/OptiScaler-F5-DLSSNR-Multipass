@@ -1303,8 +1303,9 @@ static void RenderKernelsPage(Config* config, float menuResScale)
             "changed. It can only be changed while Neural Rendering is off and is used when it is turned on "
             "(a short hitch); every pass uses the same set. The model DLL is patched in memory, so do not use a kernel "
             "set in online games with anti-cheat. The NVFP4, INT8 and FP8 sets run wilsjo2's engine: they need the "
-            "nvfp4 folder from wilsjo2's OptiScaler NR v0.10.3.2 in the OptiScaler folder. No file is opened until "
-            "you choose one.");
+            "nvfp4 folder from wilsjo2's OptiScaler NR in the OptiScaler folder (INSTALL-DLSSNR.md says which "
+            "version). "
+            "No file is opened until you choose one.");
         // The reasons, one line for the sets that share it, below the combo and its help and wrapped (the dropdown is
         // closed most of the time)
         {

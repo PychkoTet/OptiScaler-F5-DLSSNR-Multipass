@@ -73,7 +73,8 @@ struct Manifest
     std::string source;
     std::string
         filesFrom; // a plain folder name in the OptiScaler folder that holds the set's files; empty = the set's own
-    std::string hostVersion; // the host release the set's list and plugin were made for ("v0.10.3.2")
+    std::string hostVersion;  // the host release the plugin is built from ("v0.10.3.2")
+    std::string filesVersion; // the release the listed files come from; the host's when the list names none
     std::vector<std::pair<std::string, int>>
         weights; // the names the weights combo lists, and the set number each means
     std::vector<File> files;
@@ -201,6 +202,8 @@ inline bool IsEngineManifest(std::string_view text)
 //   files_from=<folder>  host_version=<release>   the files are not in the set's folder but in this one folder of the
 //       OptiScaler folder (a third party's, put there by the player); the plugin DLL stays in the set's folder and is
 //       not listed. The DLL must answer the same host release (nr_engine_host_version).
+//   files_version=<release>   the release the files come from, when only its files are newer than the host source. An
+//       OptiScaler from before this key reads such a list too (it names the host release in its texts).
 inline Manifest ParseManifest(std::string_view text)
 {
     Manifest m;
@@ -260,6 +263,12 @@ inline Manifest ParseManifest(std::string_view text)
                 return fail("the host_version is not usable");
             m.hostVersion = value;
         }
+        else if (key == "files_version")
+        {
+            if (!PlainName(value))
+                return fail("the files_version is not usable");
+            m.filesVersion = value;
+        }
         else if (key.rfind("weights.", 0) == 0)
         {
             const std::string label = key.substr(8);
@@ -312,6 +321,8 @@ inline Manifest ParseManifest(std::string_view text)
     // A set with its files in another folder names the host release it was made for and does not list its own plugin
     if (!m.filesFrom.empty() && m.hostVersion.empty())
         return fail("files_from without host_version");
+    if (m.filesVersion.empty())
+        m.filesVersion = m.hostVersion;
     bool dllListed = !m.filesFrom.empty();
     for (size_t i = 0; i < m.files.size(); ++i)
     {
@@ -497,7 +508,7 @@ inline SetPaths PathsFor(const Manifest& m, const std::filesystem::path& setDir,
     return p;
 }
 
-inline std::string HostRelease(const Manifest& m) { return "wilsjo2's OptiScaler NR " + m.hostVersion; }
+inline std::string HostRelease(const Manifest& m) { return "wilsjo2's OptiScaler NR " + m.filesVersion; }
 
 // What the Kernels page says about a folder set whose folder is not right (empty when it is, or for a set with its own
 // files)
@@ -847,7 +858,7 @@ struct EngineInput
     unsigned long long totalBytes = 0;
     std::string damagedFile;  // the first file that does not match the manifest
     std::string filesFrom;    // the set's files_from folder ("" = its own files)
-    std::string hostVersion;  // the host release the set was made for
+    std::string filesVersion; // the release the set's files come from
     std::string filesRefusal; // FilesFromLine: the folder is missing or another version ("" = fine)
     bool dllFailed = false;   // the plugin is missing or would not load
     std::string dllReason;    // why, when the plugin said (too old for the kind, ...); empty = the generic words
@@ -893,7 +904,7 @@ inline EngineStatus StatusFor(const EngineInput& in)
     if (!in.damagedFile.empty() && !in.filesFrom.empty())
         return { "Base is running: " + in.damagedFile +
                      " is not the one this set expects (another version, or damaged). Put the " + in.filesFrom +
-                     " folder from wilsjo2's OptiScaler NR " + in.hostVersion + " there again (copy only that folder)",
+                     " folder from wilsjo2's OptiScaler NR " + in.filesVersion + " there again (copy only that folder)",
                  2, true };
     if (!in.damagedFile.empty())
         return { "Base is running: " + in.damagedFile + " is damaged. Copy the nr_kernels folder again", 2, true };

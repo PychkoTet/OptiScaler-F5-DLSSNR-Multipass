@@ -553,12 +553,20 @@ int main()
         CHECK(FilesFromLine(f, FilesState::OtherVersion) ==
               "The nvfp4 folder is another version: this set needs wilsjo2's OptiScaler NR v0.10.3.2 (copy only its "
               "OptiScaler\\nvfp4 folder)");
+        {
+            // Files newer than the host source: the plugin check keeps the host release, the words name the files' one
+            CHECK(f.filesVersion == "v0.10.3.2");
+            const Manifest n = ParseManifest(head + "files_version=v0.10.3.3\n" + files);
+            CHECK(n.valid && n.hostVersion == "v0.10.3.2" && n.filesVersion == "v0.10.3.3");
+            CHECK(FilesFromLine(n, FilesState::OtherVersion).find("NR v0.10.3.3 (") != std::string::npos);
+            CHECK(!ParseManifest(head + "files_version=../x\n" + files).valid);
+        }
         CHECK(FilesFromLine(f, FilesState::Ok).empty() && FilesFromLine(old, FilesState::MissingFolder).empty());
         EngineInput e;
         e.kind = Kind::Int8;
         e.filesRefusal = FilesFromLine(f, FilesState::MissingFolder);
         e.filesFrom = "nvfp4";
-        e.hostVersion = "v0.10.3.2";
+        e.filesVersion = "v0.10.3.2";
         CHECK(StatusFor(e).text == e.filesRefusal + ". Base is running." && StatusFor(e).severity == 2 &&
               StatusFor(e).retry);
         e.filesRefusal.clear();
