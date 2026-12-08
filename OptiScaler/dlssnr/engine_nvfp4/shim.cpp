@@ -76,6 +76,17 @@ enum class Kind
 };
 // The release of the host in wilsjo/ (its SOURCE.txt); the file lists of the sets name the same one
 constexpr const char* kHostVersion = "v0.10.3.2";
+
+// The folder this DLL was loaded from
+std::filesystem::path PluginFolder()
+{
+    HMODULE self = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       (LPCWSTR) &PluginFolder, &self);
+    std::wstring path(32768, L' ');
+    path.resize(GetModuleFileNameW(self, path.data(), (DWORD) path.size()));
+    return std::filesystem::path(path).parent_path();
+}
 Kind g_kind = Kind::Nvfp4;
 const char* Label() { return g_kind == Kind::Int8 ? "INT8" : g_kind == Kind::Fp8 ? "FP8" : "NVFP4"; }
 bool FourBit() { return g_kind == Kind::Nvfp4; }
@@ -325,6 +336,7 @@ NR_ENGINE_API void* dlssnr_call_create(const wchar_t* snippetPath, const wchar_t
         {
             NrHost::SetLog(Log);
             options = NrHost::Int8Options(g_pack);
+            options.fixes = PluginFolder() / L"fixes"; // good copies of kernels his release has broken
         }
         else
         {

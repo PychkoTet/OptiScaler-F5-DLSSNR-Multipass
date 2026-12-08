@@ -309,7 +309,7 @@ inline void OnLatch(const std::string& latched, const std::filesystem::path& roo
         // Set before any return below: "nothing moved" compares it, and a refused GPU or folder must not make every
         // call read set.txt and warn again
         s.weightsNumber = EngineRules::WeightsNumber(s.manifest, weightsName);
-        s.gpuRefusal = EngineRules::GpuRefusal(s.gpuName, s.kind, s.vendorId);
+        s.gpuRefusal = EngineRules::GpuRefusal(s.gpuName, s.kind, s.vendorId, EngineRules::HasRtx20Code(s.manifest));
         if (!s.gpuRefusal.empty())
         {
             LOG_WARN("{} engine: this GPU is {}; the set needs {}", EngineRules::KindLabel(s.kind), s.gpuRefusal,
@@ -498,7 +498,9 @@ inline SetInfo Inspect(const std::filesystem::path& root, const std::string& nam
     info.manifest = EngineRules::ParseManifest(text);
     if (!info.manifest.valid)
         return info; // the status line says the set is damaged (or needs a newer OptiScaler) when it is chosen
-    if (const std::string refusal = EngineRules::GpuRefusal(gpuName, info.manifest.kind, vendorId); !refusal.empty())
+    if (const std::string refusal =
+            EngineRules::GpuRefusal(gpuName, info.manifest.kind, vendorId, EngineRules::HasRtx20Code(info.manifest));
+        !refusal.empty())
     {
         info.filesLine = EngineRules::GpuLine(info.manifest.kind, refusal);
         info.greyed = true;
