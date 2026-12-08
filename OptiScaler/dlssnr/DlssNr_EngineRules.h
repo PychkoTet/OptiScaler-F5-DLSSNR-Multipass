@@ -1,6 +1,7 @@
 #pragma once
 // Engine sets: a folder in OptiScaler\nr_kernels whose set.txt says engine=nvfp4, engine=int8 or engine=fp8 is not
-// applied to the model DLL by the forwarder. It holds its own plugin DLL that runs Model A for the passes on Preset A.
+// applied to the model DLL by the forwarder. It holds its own plugin DLL that runs Model A for the passes on Preset A,
+// and Model B (the small network) for the passes on Preset B when an INT8 set carries its files (ModelFor).
 // The kind (what the engine computes in) decides which GPU may run it, whether the ViT bottleneck can be reused and the
 // words the player reads. Plain rules, no config and no ImGui, so tests/nr_engine_rules_smoke.cpp runs them: the
 // manifest, which weights names it offers, which GPU it refuses, which pass the engine runs, how often the ViT
@@ -78,11 +79,23 @@ struct Manifest
     std::vector<std::pair<std::string, int>>
         weights; // the names the weights combo lists, and the set number each means
     std::vector<File> files;
+    // Model B (the small network) of an INT8 set: its weights number and its files, which sit in the set's own folder
+    // under modelB/ (also for a files_from set). Both keys or neither.
+    bool hasModelB = false;
+    int modelB = 0;
+    std::vector<File> filesB;
 
     unsigned long long TotalBytes() const
     {
         unsigned long long total = 0;
         for (const File& f : files)
+            total += f.size;
+        return total;
+    }
+    unsigned long long TotalBytesB() const
+    {
+        unsigned long long total = 0;
+        for (const File& f : filesB)
             total += f.size;
         return total;
     }
@@ -204,6 +217,9 @@ inline bool IsEngineManifest(std::string_view text)
 //       not listed. The DLL must answer the same host release (nr_engine_host_version).
 //   files_version=<release>   the release the files come from, when only its files are newer than the host source. An
 //       OptiScaler from before this key reads such a list too (it names the host release in its texts).
+//   model_b=<weights number>  fileb.<n>=modelB/<file>|<size>|<CRC32>   INT8 only: the small network's plan and records,
+//       in the set's own folder. An OptiScaler from before these keys ignores both (unknown keys), so the set still
+//       runs Preset A there. Model B's kernels are the set's normal ones (the pack folder).
 inline Manifest ParseManifest(std::string_view text)
 {
     Manifest m;
@@ -214,6 +230,7 @@ inline Manifest ParseManifest(std::string_view text)
         return m;
     };
     int format = 0;
+    bool modelBSeen = false;
     size_t at = 0;
     while (at < text.size())
     {
@@ -277,8 +294,9 @@ inline Manifest ParseManifest(std::string_view text)
                 return fail("a weights line that is not usable");
             m.weights.emplace_back(label, (int) number);
         }
-        else if (key.rfind("file.", 0) == 0)
+        else if (key.rfind("file.", 0) == 0 || key.rfind("fileb.", 0) == 0)
         {
+            const bool modelBFile = key.front() == 'f' && key[4] == 'b';
             const size_t bar1 = value.find('|');
             const size_t bar2 = bar1 == std::string::npos ? bar1 : value.find('|', bar1 + 1);
             if (bar2 == std::string::npos)
@@ -294,9 +312,21 @@ inline Manifest ParseManifest(std::string_view text)
                 crc > 0xFFFFFFFFull)
                 return fail("a file line that is not usable");
             f.crc = (uint32_t) crc;
-            if (bar3 != std::string::npos && !ParseWeightsTag(value.substr(bar3 + 1), f.weights))
+            if (bar3 != std::string::npos && (modelBFile || !ParseWeightsTag(value.substr(bar3 + 1), f.weights)))
                 return fail("a file line that is not usable");
-            m.files.push_back(std::move(f));
+            // Model B's files all sit in modelB/ beside the plugin: a path out of it would read another file
+            if (modelBFile && f.path.rfind("modelB/", 0) != 0)
+                return fail("a Model B file outside the modelB folder");
+            (modelBFile ? m.filesB : m.files).push_back(std::move(f));
+        }
+        else if (key == "model_b")
+        {
+            unsigned long long number = 0;
+            // the INT8 host's weights numbers are 1 to 7
+            if (modelBSeen || !ParseUnsigned(value, number) || number < 1 || number > 7)
+                return fail("a model_b line that is not usable");
+            modelBSeen = true;
+            m.modelB = (int) number;
         }
         // other keys (format notes, gpu, ...) are for people
     }
@@ -333,6 +363,24 @@ inline Manifest ParseManifest(std::string_view text)
     }
     if (!dllListed)
         return fail("the engine DLL is not among the files");
+    // Model B: the weights number and the files together, on the INT8 engine only, none of them also in the other list
+    if (modelBSeen != !m.filesB.empty())
+        return fail("model_b and fileb lines go together");
+    if (modelBSeen)
+    {
+        if (m.kind != Kind::Int8)
+            return fail("Model B files need the INT8 engine");
+        for (size_t i = 0; i < m.filesB.size(); ++i)
+        {
+            for (size_t j = i + 1; j < m.filesB.size(); ++j)
+                if (EqualsNoCase(m.filesB[i].path, m.filesB[j].path))
+                    return fail("a Model B file twice");
+            for (const File& other : m.files)
+                if (EqualsNoCase(m.filesB[i].path, other.path))
+                    return fail("a file twice");
+        }
+        m.hasModelB = true;
+    }
     m.valid = true;
     return m;
 }
@@ -642,20 +690,60 @@ inline std::string ReasonText(const std::string& raw, Kind kind = Kind::Nvfp4)
     return text.empty() ? label + " could not start" : text;
 }
 
-// Which passes the engine runs: Preset A (1) of a set that is latched and ready. Every other pass runs the DLL's own
-// kernels through the forwarder.
-inline bool PassUsesEngine(bool engineSetLatched, bool engineReady, unsigned preset)
+// Which model, if any, the engine runs for a pass. The one rule: the router, the surfaces, the per-region look and the
+// page all ask it, none has a copy.
+enum class Net
 {
-    return engineSetLatched && engineReady && preset == 1;
+    None = 0, // the DLL's own kernels run the pass
+    A = 1,    // the main network (Preset A)
+    B = 2     // the small network (Preset B), from the files of an INT8 set that has them
+};
+
+struct PassFacts
+{
+    bool latched = false;     // the latched set is an engine set
+    bool ready = false;       // its files were checked, the plugin is loaded, nothing failed
+    bool modelBReady = false; // ... and its Model B files too, and the plugin can run them
+    bool dllHasSmall = false; // the model DLL is known to have the small network (SmallModelIn)
+};
+
+// Preset A (1) is Model A. Preset B (2) is Model B whenever the set has it ready. Default (0) and the legacy 3 are the
+// small network on a DLL that has one (what the DLL's own rule does), so the engine runs Model B for them only when the
+// DLL is known to have it; otherwise the DLL's kernels run them as before.
+inline Net ModelFor(const PassFacts& f, unsigned preset)
+{
+    if (!f.latched || !f.ready)
+        return Net::None;
+    if (preset == 1)
+        return Net::A;
+    if (!f.modelBReady)
+        return Net::None;
+    if (preset == 2)
+        return Net::B;
+    return f.dllHasSmall ? Net::B : Net::None;
+}
+
+// nvngx_dlssnr.dll 310.9.16 is the first with the small network (the weights card says the same: 310.9.16 is needed)
+inline bool SmallModelIn(unsigned major, unsigned minor, unsigned patch)
+{
+    return major > 310u || (major == 310u && (minor > 9u || (minor == 9u && patch >= 16u)));
+}
+
+// Which passes the engine runs (ModelFor != None). Every other pass runs the DLL's own kernels through the forwarder.
+inline bool PassUsesEngine(bool engineSetLatched, bool engineReady, unsigned preset, bool modelBReady = false,
+                           bool dllHasSmall = false)
+{
+    return ModelFor({ engineSetLatched, engineReady, modelBReady, dllHasSmall }, preset) != Net::None;
 }
 
 // Does any of the first `passes` passes run on the engine (the surfaces are shared by every pass: they must be readable
-// by the engine when one of them is on Preset A, not only the first). presetOf(pass) is that pass's preset.
+// by the engine when one of them is on it, not only the first). presetOf(pass) is that pass's preset.
 template <class PresetFn>
-inline bool AnyPassUsesEngine(bool engineSetLatched, bool engineReady, unsigned passes, PresetFn presetOf)
+inline bool AnyPassUsesEngine(bool engineSetLatched, bool engineReady, unsigned passes, PresetFn presetOf,
+                              bool modelBReady = false, bool dllHasSmall = false)
 {
     for (unsigned pass = 0; pass < passes; ++pass)
-        if (PassUsesEngine(engineSetLatched, engineReady, (unsigned) presetOf(pass)))
+        if (PassUsesEngine(engineSetLatched, engineReady, (unsigned) presetOf(pass), modelBReady, dllHasSmall))
             return true;
     return false;
 }
@@ -671,15 +759,40 @@ inline std::string PresetName(unsigned preset)
     return "Preset " + std::to_string(preset);
 }
 
-// One line per pass that does not run on the engine ("Pass 2 uses Preset B: the DLL's own kernels run for it")
-inline std::vector<std::string> PassLines(const std::vector<unsigned>& presets)
+// One line per pass that does not run on the engine ("Pass 2 uses Preset B: the DLL's own kernels run for it"). The
+// set is taken as ready here: the lines say what the set would not run.
+inline std::vector<std::string> PassLines(const std::vector<unsigned>& presets, bool modelBReady = false,
+                                          bool dllHasSmall = false)
 {
     std::vector<std::string> lines;
     for (size_t i = 0; i < presets.size(); ++i)
-        if (presets[i] != 1)
+        if (!PassUsesEngine(true, true, presets[i], modelBReady, dllHasSmall))
             lines.push_back("Pass " + std::to_string(i + 1) + " uses " + PresetName(presets[i]) +
                             ": the DLL's own kernels run for it");
     return lines;
+}
+
+// The grey line of the Kernels page under the set: which presets it runs (the same rule as ModelFor)
+inline std::string PresetsLine(bool modelBReady, bool dllHasSmall)
+{
+    if (!modelBReady)
+        return "Preset A runs this set; Preset B and Default run the DLL's own kernels.";
+    if (dllHasSmall)
+        return "Preset A, Preset B and Default run this set.";
+    return "Preset A and Preset B run this set; Default runs the DLL's own kernels.";
+}
+
+// The set has Model B files but they cannot be used (`file` is the first that is missing or damaged): Preset B stays on
+// the DLL, Model A runs
+inline std::string ModelBLine(const std::string& file)
+{
+    return "Preset B runs the DLL's own kernels: " + file + " is missing or damaged. Copy the nr_kernels folder again";
+}
+
+// A Preset B weights set is chosen while the engine runs Model B: the engine reads its own weights only
+inline std::string WeightsBLine(const std::string& setName)
+{
+    return "Preset B weights set not used with " + setName + ": its own weights run";
 }
 
 // Reuse bottleneck, per evaluation, for an engine feature: what the plugin is asked (nr_engine_set_reuse)
@@ -879,7 +992,9 @@ struct EngineInput
     bool failedEarlier = false;
     bool featureBuilt = false;
     bool engineRunning = false;  // the last create of an engine pass came back
-    bool anyPassOnEngine = true; // at least one pass is on Preset A
+    bool anyPassOnEngine = true; // at least one pass is on the engine (ModelFor)
+    bool modelBReady = false;    // the set has Model B and it can run (the "no pass" line then says "on this set")
+    std::string modelBFile;      // the first Model B file that is missing or damaged ("" = none; ModelBLine)
 };
 
 // The Reuse bottleneck line of the page for the kind of the set
@@ -934,7 +1049,9 @@ inline EngineStatus StatusFor(const EngineInput& in)
                      : "Base is running: " + ReasonText(in.createReason, in.kind),
                  2, true };
     if (in.featureBuilt && !in.anyPassOnEngine)
-        return { std::string("No pass runs Preset A: ") + KindLabel(in.kind) + " is not used", 2, false };
+        return { std::string(in.modelBReady ? "No pass runs on this set: " : "No pass runs Preset A: ") +
+                     KindLabel(in.kind) + " is not used",
+                 2, false };
     if (!in.featureBuilt || !in.engineRunning)
         return { "Restarting Neural Rendering", 0, false };
     return { "Active: " + in.name + (in.gpuName.empty() ? std::string() : " on " + in.gpuName), 1, false };

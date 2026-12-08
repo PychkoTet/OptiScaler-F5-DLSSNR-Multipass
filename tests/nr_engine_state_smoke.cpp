@@ -122,6 +122,66 @@ int main()
     Engine::Shutdown();
     CHECK(!Engine::Checking());
 
+    // Model B files (INT8 sets): checked apart from Model A's, in the set's own folder. A damaged or missing one is
+    // Preset B's fault alone; a set without the keys is checked exactly as before.
+    {
+        const std::string abName = "INT8 A+B";
+        fs::create_directories(root / abName / "modelB", ec);
+        fs::create_directories(os / "nvfp4" / "int8", ec);
+        const auto put = [&](const fs::path& file, const std::string& text)
+        {
+            std::ofstream out(file, std::ios::binary);
+            out << text;
+        };
+        put(os / "nvfp4" / "int8" / "b.bin", content);
+        put(root / abName / "modelB" / "plan", content);
+        put(root / abName / "modelB" / "records.bin", content);
+        put(root / abName / "set.txt",
+            "format=2\r\nname=" + abName + "\r\nengine=int8\r\nengine_dll=nr_engine.dll\r\n"
+            "files_from=nvfp4\r\nhost_version=v0.10.3.2\r\nweights.Original=1\r\n"
+            "file.1=int8/b.bin|" + std::to_string(content.size()) + "|" + Hex(crc) + "\r\n"
+            "model_b=3\r\n"
+            "fileb.1=modelB/plan|" + std::to_string(content.size()) + "|" + Hex(crc) + "\r\n"
+            "fileb.2=modelB/records.bin|" + std::to_string(content.size()) + "|" + Hex(crc) + "\r\n");
+        Engine::SetAdapter("NVIDIA GeForce RTX 5070 Ti", 0x10DE);
+        Engine::Shutdown();
+        Engine::OnLatch(abName, root, "");
+        WaitForCheck();
+        // all files fine, no plugin to load here: Model A's files and Model B's both passed
+        CHECK(Engine::Input().damagedFile.empty() && Engine::Input().modelBFile.empty() && Engine::Input().dllFailed);
+        CHECK(Engine::Input().totalBytes == 3 * content.size());
+        // one of Model B's files is damaged: Preset B's line names it, Model A's check is not touched
+        put(root / abName / "modelB" / "records.bin", "twelve bytez");
+        Engine::OnLatch(abName, root, "", true);
+        WaitForCheck();
+        CHECK(Engine::Input().damagedFile.empty() && Engine::Input().modelBFile == "records.bin");
+        CHECK(Engine::NeedsRetry());
+        // missing: the same
+        fs::remove(root / abName / "modelB" / "records.bin", ec);
+        Engine::OnLatch(abName, root, "", true);
+        WaitForCheck();
+        CHECK(Engine::Input().damagedFile.empty() && Engine::Input().modelBFile == "records.bin");
+        // Model A's file damaged: Model A's line, Model B is not looked at
+        put(os / "nvfp4" / "int8" / "b.bin", "twelve bytez");
+        Engine::OnLatch(abName, root, "", true);
+        WaitForCheck();
+        CHECK(Engine::Input().damagedFile == "b.bin" && Engine::Input().modelBFile.empty());
+        // the same files in a set without the Model B keys: nothing about Model B anywhere
+        put(os / "nvfp4" / "int8" / "b.bin", content);
+        writeSet(int8Name, "int8", "weights.Original=1\r\n", "int8/b.bin");
+        Engine::OnLatch(int8Name, root, "");
+        WaitForCheck();
+        CHECK(Engine::Input().modelBFile.empty() && !Engine::Input().modelBReady);
+        CHECK(Engine::Input().totalBytes == content.size());
+        CHECK(Engine::KeyPart() == "|e=0"); // no plugin here: not verified
+        // Default and the legacy 3 follow the DLL's version, told from outside
+        Engine::SetModelDll(true);
+        CHECK(Engine::Route().DllHasSmall());
+        Engine::SetModelDll(false);
+        CHECK(!Engine::Route().DllHasSmall());
+        fs::remove_all(os / "nvfp4" / "int8", ec); // the page's list below expects the INT8 folder to be another version
+    }
+
     // The page's list: the card's reason first, the folder's after, none when it can run
     Engine::SetAdapter("NVIDIA GeForce RTX 5070 Ti", 0x10DE);
     {

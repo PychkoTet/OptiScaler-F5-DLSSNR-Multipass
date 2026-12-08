@@ -1,7 +1,9 @@
 #pragma once
 // Engine sets: which backend a feature belongs to. The render path calls ONE create / evaluate / release; these decide
-// per call. A pass on Preset A of a latched, ready engine set goes to that set's plugin DLL (NVFP4, INT8 or FP8); every
-// other pass, and a pass the engine could not create, goes to the forwarder as before. A feature is released by the
+// per call. A pass of a latched, ready engine set that EngineRules::ModelFor gives a model (Preset A: Model A; with an
+// INT8 set that has Model B ready, also Preset B and, on a DLL with the small network, Default) goes to that set's plugin
+// DLL (NVFP4, INT8 or FP8); every other pass, and a pass the engine could not create, goes to the forwarder as before.
+// The plugin is told which model with the preset of its create: 1 = Model A, 2 = Model B. A feature is released by the
 // backend that made it: the router keeps, for each feature, the plugin that created it, because the latched set may
 // have changed since (features parked behind a fence outlive a switch) and every set folder has its own plugin DLL that
 // stays loaded. The same goes for the devices a plugin made objects on and for the buffers it set aside: they are told
@@ -55,6 +57,9 @@ struct Plugin
     ReleaseFn release = nullptr;
     const char* (*error)() = nullptr;
     int (*configure)(const wchar_t* packDir, int weightSet) = nullptr;
+    // Optional (INT8 plugins that can run Model B): the folder of Model B's plan and records, and its weights number.
+    // A plugin without it is a set without Model B.
+    int (*configureB)(const wchar_t* folderB, int weightSet) = nullptr;
     void (*setReuse)(int mode) = nullptr;
     void (*releaseDevice)(ID3D12Device*) = nullptr;
     // Which plugin this is: features, devices and tickets are matched by it (two sets can have their own copy of the
@@ -144,13 +149,30 @@ class Router
         std::lock_guard<std::mutex> lock(_m);
         _before = f;
     }
-    // The latched set is an engine set, and whether the engine may run now (files checked, plugin loaded, no refusal)
+    // The latched set is an engine set, and whether the engine may run now (files checked, plugin loaded, no refusal).
+    // A new state starts without Model B: SetModelB follows when its files are fine.
     void SetState(bool engineSetLatched, bool ready, const std::wstring& packDir)
     {
         std::lock_guard<std::mutex> lock(_m);
         _latched = engineSetLatched;
         _ready = ready && _plugin.Usable();
         _packDir = packDir;
+        _modelB = false;
+    }
+    // The set's Model B files are checked and its folder and weights number are what the plugin is given. Only counts
+    // when the plugin has the export (an older plugin cannot run it).
+    void SetModelB(bool ready, const std::wstring& folderB, int weights)
+    {
+        std::lock_guard<std::mutex> lock(_m);
+        _modelB = ready;
+        _packDirB = folderB;
+        _weightsB = weights;
+    }
+    // The model DLL is known to have the small network (EngineRules::SmallModelIn): Default and 3 are Model B then
+    void SetDllSmall(bool has)
+    {
+        std::lock_guard<std::mutex> lock(_m);
+        _dllSmall = has;
     }
     void SetWeights(int number)
     {
@@ -188,11 +210,29 @@ class Router
         std::lock_guard<std::mutex> lock(_m);
         _evalFailed = false;
     }
-    // Would a pass on Preset A run on the engine now (the surfaces are made for it)
+    // Would the engine run anything now (the surfaces are made for it)
     bool WouldRun()
     {
         std::lock_guard<std::mutex> lock(_m);
         return _latched && _ready && !_failedEarlier;
+    }
+    // Would a pass on this preset run on the engine now (EngineRules::ModelFor): the one answer for the render path, the
+    // per-region look and the page
+    bool PassRunsOnEngine(unsigned preset)
+    {
+        std::lock_guard<std::mutex> lock(_m);
+        return EngineRules::ModelFor(FactsLocked(), preset) != EngineRules::Net::None;
+    }
+    // The set's Model B can run now (files fine, the plugin can run it)
+    bool ModelBReady()
+    {
+        std::lock_guard<std::mutex> lock(_m);
+        return _modelB && _plugin.configureB != nullptr;
+    }
+    bool DllHasSmall()
+    {
+        std::lock_guard<std::mutex> lock(_m);
+        return _dllSmall;
     }
 
     void* Create(const wchar_t* snippet, const wchar_t* data, ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
@@ -206,23 +246,27 @@ class Router
         std::wstring pack;
         int weights = 0;
         bool useEngine = false;
+        bool modelB = false;
         bool insertedDevice = false;
         {
             std::lock_guard<std::mutex> lock(_m);
-            useEngine = EngineRules::PassUsesEngine(_latched, _ready, (unsigned) preset);
+            const EngineRules::Net net = EngineRules::ModelFor(FactsLocked(), (unsigned) preset);
+            useEngine = net != EngineRules::Net::None;
+            modelB = net == EngineRules::Net::B;
             plugin = _plugin;
             fwd = _fwd;
             before = _before;
             addRef = _addRef;
-            pack = _packDir;
-            weights = _weights;
+            pack = modelB ? _packDirB : _packDir;
+            weights = modelB ? _weightsB : _weights;
             // The device is noted BEFORE the create: a create that fails half way can leave objects of the engine on
             // it, and the caller releases them behind the fence (TakeDevices)
             if (useEngine && device != nullptr && _devices.emplace(DeviceKey(plugin.id, device), plugin).second)
                 insertedDevice = true;
-            // The weights are noted before the create too: a create that fails half way may have uploaded them
+            // The weights are noted before the create too: a create that fails half way may have uploaded them. Each
+            // model has its own list: Model A on one weights number and Model B on another never wait for each other
             if (useEngine && device != nullptr)
-                _deviceWeights[DeviceKey(plugin.id, device)].insert(weights);
+                (modelB ? _deviceWeightsB : _deviceWeights)[DeviceKey(plugin.id, device)].insert(weights);
         }
         if (useEngine)
         {
@@ -232,9 +276,10 @@ class Router
                 before();
             void* feature = nullptr;
             std::string failure;
-            if (!plugin.configure(pack.c_str(), weights))
+            // The preset the plugin is told is the network it runs, whatever the game's preset value was
+            if (!(modelB ? plugin.configureB(pack.c_str(), weights) : plugin.configure(pack.c_str(), weights)))
                 failure = ErrorOf(plugin.error);
-            else if ((feature = plugin.create(snippet, data, device, cmd, caps, w, h, preset, intensity, style,
+            else if ((feature = plugin.create(snippet, data, device, cmd, caps, w, h, modelB ? 2 : 1, intensity, style,
                                               structure, tone, skin, autoMask, uiCorrection)) == nullptr)
                 failure = ErrorOf(plugin.error);
             std::lock_guard<std::mutex> lock(_m);
@@ -426,8 +471,9 @@ class Router
         return _features.size();
     }
     // Before a create: true while the create should wait. The create would run on a plugin that keeps every weights
-    // name it used on the GPU (Plugin::holdsWeights), this device holds other weights of it, and its objects of the
-    // device are not released yet (DeviceReleased). The caller skips the pass for the frame and asks again; after
+    // name it used on the GPU (Plugin::holdsWeights), this device holds other weights of that pass's model (Model A and
+    // Model B are weighed apart), and its objects of the device are not released yet (DeviceReleased). The caller skips
+    // the pass for the frame and asks again; after
     // kHoldLimit it gets false so a feature the game keeps alive cannot hold the pass off for ever (counted in
     // HoldsGivenUp).
     bool HoldCreate(ID3D12Device* device, int preset,
@@ -435,12 +481,14 @@ class Router
                     std::chrono::milliseconds limit = kHoldLimit)
     {
         std::lock_guard<std::mutex> lock(_m);
-        const bool engine = EngineRules::PassUsesEngine(_latched, _ready, (unsigned) preset);
+        const EngineRules::Net net = EngineRules::ModelFor(FactsLocked(), (unsigned) preset);
         bool needed = false;
-        if (engine && _plugin.holdsWeights && device != nullptr)
+        if (net != EngineRules::Net::None && _plugin.holdsWeights && device != nullptr)
         {
-            const auto it = _deviceWeights.find(DeviceKey(_plugin.id, device));
-            needed = it != _deviceWeights.end() && !it->second.empty() && it->second.count(_weights) == 0;
+            const bool modelB = net == EngineRules::Net::B;
+            const auto& held = modelB ? _deviceWeightsB : _deviceWeights;
+            const auto it = held.find(DeviceKey(_plugin.id, device));
+            needed = it != held.end() && !it->second.empty() && it->second.count(modelB ? _weightsB : _weights) == 0;
         }
         if (!needed)
         {
@@ -477,6 +525,7 @@ class Router
     {
         std::lock_guard<std::mutex> lock(_m);
         _deviceWeights.erase(DeviceKey(owned.plugin.id, owned.device));
+        _deviceWeightsB.erase(DeviceKey(owned.plugin.id, owned.device));
     }
     // The devices an engine feature was made on, one entry per plugin and device, handed over once (each had one
     // reference taken); the caller has each plugin release its objects of the device (nr_engine_release_device) when
@@ -606,6 +655,11 @@ class Router
         _failedEarlier = true;
         _ready = false;
     }
+    // What EngineRules::ModelFor is asked with. A failed engine runs nothing (Base), like WouldRun.
+    EngineRules::PassFacts FactsLocked() const
+    {
+        return { _latched, _ready && !_failedEarlier, _modelB && _plugin.configureB != nullptr, _dllSmall };
+    }
     static std::pair<uintptr_t, ID3D12Device*> DeviceKey(uintptr_t pluginId, ID3D12Device* device)
     {
         return { pluginId, device };
@@ -642,10 +696,15 @@ class Router
     bool _ready = false;
     std::wstring _packDir;
     int _weights = 0;
+    bool _modelB = false;     // Model B's files are checked (SetModelB)
+    bool _dllSmall = false;   // the model DLL has the small network
+    std::wstring _packDirB;   // Model B's folder
+    int _weightsB = 0;        // Model B's weights number
     EvalHints _hints;
     std::map<void*, Feature> _features;
     std::map<std::pair<uintptr_t, ID3D12Device*>, Plugin> _devices;              // (plugin id, device) -> that plugin
-    std::map<std::pair<uintptr_t, ID3D12Device*>, std::set<int>> _deviceWeights; // weights each plugin keeps per device
+    std::map<std::pair<uintptr_t, ID3D12Device*>, std::set<int>> _deviceWeights; // Model A weights each plugin keeps per device
+    std::map<std::pair<uintptr_t, ID3D12Device*>, std::set<int>> _deviceWeightsB; // and Model B's
     bool _holding = false, _holdGaveUp = false;
     std::chrono::steady_clock::time_point _holdSince {}, _holdLast {};
     unsigned _holdsGivenUp = 0;

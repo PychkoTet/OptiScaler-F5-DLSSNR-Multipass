@@ -710,6 +710,112 @@ int main()
         CHECK(r.EngineFeatures() == 0 && g_addRefs == 1);
     }
 
+    // Model B on the engine: the router sends a Preset B pass to the plugin's Model B (told with a preset of 2, Model A
+    // with 1), hands it the Model B folder first, and weighs the two models' weights apart for the hold
+    {
+        using namespace std::chrono;
+        static std::vector<int> presets;
+        static std::vector<std::pair<std::wstring, int>> configuredB;
+        static bool configureBFails = false;
+        struct B
+        {
+            static void* __cdecl Create(const wchar_t*, const wchar_t*, ID3D12Device*, ID3D12GraphicsCommandList*, void*,
+                                        unsigned, unsigned, int preset, float, int, float, float, float, int, int)
+            {
+                presets.push_back(preset);
+                void* f = (void*) (intptr_t) (0x700000 + 0x10 * presets.size());
+                PluginStub<1>::made.push_back(f); // the stub's own Evaluate and Release only take what it made
+                return f;
+            }
+            static int ConfigureB(const wchar_t* dir, int weights)
+            {
+                configuredB.emplace_back(dir, weights);
+                return configureBFails ? 0 : 1;
+            }
+        };
+        const auto make = [](bool withB)
+        {
+            Plugin p = PluginStub<1>::Make(false, true);
+            p.create = B::Create;
+            if (withB)
+                p.configureB = B::ConfigureB;
+            return p;
+        };
+        Reset();
+        PluginStub<1>::Reset();
+        Router r;
+        r.SetForwarder({ FwdCreate, FwdEval, FwdRelease, nullptr });
+        r.SetWatcher(Watcher, AddRef);
+        r.SetPlugin(make(true));
+        r.SetState(true, true, L"C:\pack\int8");
+        r.SetWeights(1);
+        // no Model B yet (the set has none): Preset B and Default are the forwarder's, as before
+        CHECK(r.PassRunsOnEngine(1) && !r.PassRunsOnEngine(2) && !r.PassRunsOnEngine(0) && !r.ModelBReady());
+        void* a = CreateOn(r, 1, dev);
+        void* viaDll = CreateOn(r, 2, dev);
+        CHECK(r.Owns(a) && !r.Owns(viaDll) && g_fwdCreates == 1 && presets.size() == 1 && presets[0] == 1);
+        r.Release(viaDll);
+        // Model B ready: Preset B runs on the engine; Default and 3 only when the DLL has the small network
+        r.SetModelB(true, L"C:\set\modelB", 3);
+        CHECK(r.ModelBReady() && r.PassRunsOnEngine(2) && !r.PassRunsOnEngine(0) && !r.PassRunsOnEngine(3));
+        r.SetDllSmall(true);
+        CHECK(r.PassRunsOnEngine(0) && r.PassRunsOnEngine(3) && r.PassRunsOnEngine(1));
+        r.SetDllSmall(false);
+        void* b = CreateOn(r, 2, dev);
+        CHECK(r.Owns(b) && presets.size() == 2 && presets[1] == 2);
+        CHECK(configuredB.size() == 1 && configuredB[0].first == L"C:\set\modelB" && configuredB[0].second == 3);
+        // Default on a DLL with the small network is Model B too, told as Preset B
+        r.SetDllSmall(true);
+        void* d = CreateOn(r, 0, dev);
+        CHECK(r.Owns(d) && presets.back() == 2 && configuredB.size() == 2);
+        void* a2 = CreateOn(r, 1, dev);
+        CHECK(r.Owns(a2) && presets.back() == 1 && configuredB.size() == 2);
+        // A and B features of the one plugin are alive together on one device and are evaluated by that plugin
+        CHECK(r.FeaturesOnDevice(dev, 1) == 4 && r.EngineFeatures() == 4);
+        CHECK(Eval(r, a) == 1 && Eval(r, b) == 1 && Eval(r, d) == 1);
+        r.Release(d);
+        r.Release(a2);
+        CHECK(r.FeaturesOnDevice(dev, 1) == 2);
+        // the two models' weights are weighed apart: Model A on 1 and Model B on 3 never wait for each other
+        r.SetDllSmall(false);
+        const auto t0 = steady_clock::time_point(seconds(100));
+        CHECK(!r.HoldCreate(dev, 1, t0) && !r.HoldCreate(dev, 2, t0));
+        r.SetWeights(2); // other Model A weights: the Model A pass waits, the Model B one does not
+        CHECK(r.HoldCreate(dev, 1, t0) && !r.HoldCreate(dev, 2, t0));
+        r.SetWeights(1);
+        r.SetModelB(true, L"C:\set\modelB", 4); // another Model B weights number: B waits, A does not
+        CHECK(r.HoldCreate(dev, 2, t0 + seconds(10)) && !r.HoldCreate(dev, 1, t0 + seconds(10)));
+        CHECK(!r.HoldCreate(dev, 0, t0 + seconds(10))); // a pass on the DLL never waits
+        // the plugin refuses the Model B folder: an engine failure like Model A's (Base from now on)
+        r.SetModelB(true, L"C:\set\modelB", 5);
+        configureBFails = true;
+        const int fwdBefore = g_fwdCreates;
+        void* bad = CreateOn(r, 2, dev);
+        CHECK(!r.Owns(bad) && g_fwdCreates == fwdBefore + 1 && r.FailedEarlier() && !r.WouldRun());
+        CHECK(!r.PassRunsOnEngine(1) && !r.PassRunsOnEngine(2));
+        r.Release(bad);
+        configureBFails = false;
+        // a new state starts without Model B (the checks run again); the page's try again clears the failure
+        r.Retry();
+        r.SetState(true, true, L"C:\pack\int8");
+        CHECK(!r.ModelBReady() && r.PassRunsOnEngine(1) && !r.PassRunsOnEngine(2));
+        r.SetModelB(true, L"x", 3);
+        CHECK(r.PassRunsOnEngine(2));
+        r.SetState(false, false, L"");
+        CHECK(!r.ModelBReady() && !r.PassRunsOnEngine(1) && !r.PassRunsOnEngine(2));
+        r.Release(a);
+        r.Release(b);
+        // a plugin without the Model B export is a set without Model B, whatever the state says
+        Router old;
+        old.SetForwarder({ FwdCreate, FwdEval, FwdRelease, nullptr });
+        old.SetWatcher(Watcher, AddRef);
+        old.SetPlugin(make(false));
+        old.SetState(true, true, L"C:\pack\int8");
+        old.SetModelB(true, L"C:\set\modelB", 3);
+        old.SetDllSmall(true);
+        CHECK(!old.ModelBReady() && old.PassRunsOnEngine(1) && !old.PassRunsOnEngine(2) && !old.PassRunsOnEngine(0));
+    }
+
     printf(failures ? "nr_engine_router_smoke: %d FAILED\n" : "nr_engine_router_smoke: OK\n", failures);
     return failures ? 1 : 0;
 }
