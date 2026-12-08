@@ -243,8 +243,8 @@ class Router
         Forwarder fwd;
         BeforeEngine before = nullptr;
         DeviceRef addRef = nullptr;
-        std::wstring pack;
-        int weights = 0;
+        std::wstring pack, packB;
+        int weights = 0, weightsOfModel = 0;
         bool useEngine = false;
         bool modelB = false;
         bool insertedDevice = false;
@@ -257,8 +257,10 @@ class Router
             fwd = _fwd;
             before = _before;
             addRef = _addRef;
-            pack = modelB ? _packDirB : _packDir;
-            weights = modelB ? _weightsB : _weights;
+            pack = _packDir; // the kernels of both models
+            packB = _packDirB;
+            weights = _weights;
+            weightsOfModel = modelB ? _weightsB : _weights;
             // The device is noted BEFORE the create: a create that fails half way can leave objects of the engine on
             // it, and the caller releases them behind the fence (TakeDevices)
             if (useEngine && device != nullptr && _devices.emplace(DeviceKey(plugin.id, device), plugin).second)
@@ -266,7 +268,7 @@ class Router
             // The weights are noted before the create too: a create that fails half way may have uploaded them. Each
             // model has its own list: Model A on one weights number and Model B on another never wait for each other
             if (useEngine && device != nullptr)
-                (modelB ? _deviceWeightsB : _deviceWeights)[DeviceKey(plugin.id, device)].insert(weights);
+                (modelB ? _deviceWeightsB : _deviceWeights)[DeviceKey(plugin.id, device)].insert(weightsOfModel);
         }
         if (useEngine)
         {
@@ -277,7 +279,8 @@ class Router
             void* feature = nullptr;
             std::string failure;
             // The preset the plugin is told is the network it runs, whatever the game's preset value was
-            if (!(modelB ? plugin.configureB(pack.c_str(), weights) : plugin.configure(pack.c_str(), weights)))
+            // The pack folder (the kernels) is told for either model; Model B's folder and weights number come on top
+            if (!plugin.configure(pack.c_str(), weights) || (modelB && !plugin.configureB(packB.c_str(), weightsOfModel)))
                 failure = ErrorOf(plugin.error);
             else if ((feature = plugin.create(snippet, data, device, cmd, caps, w, h, modelB ? 2 : 1, intensity, style,
                                               structure, tone, skin, autoMask, uiCorrection)) == nullptr)
