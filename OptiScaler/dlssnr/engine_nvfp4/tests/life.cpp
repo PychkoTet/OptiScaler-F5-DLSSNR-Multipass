@@ -1649,8 +1649,8 @@ static int ModeRun(Gpu& g, const wchar_t* pack, int set, UINT w, UINT h, int fra
 // ---- ab: Model A and Model B (the INT8 engine's two networks) alone and together
 // --only a|b|ab picks the features; --pack/--set are Model A's, --packb/--setb Model B's folder and weights number.
 // Each round creates the chosen features on one device, runs --frames evaluations of each (A then B inside one frame
-// loop, one command list each), reads the last outputs back (CRC32 of each, B against --ref in dB), releases both behind
-// a fence and releases the device. The CRC32 of every round must be the same.
+// loop, one command list each), reads the last outputs back (CRC32 of each, B against --ref in dB), releases both
+// behind a fence and releases the device. The CRC32 of every round must be the same.
 static int(__cdecl* gConfigureB)(const wchar_t*, int) = nullptr;
 
 struct AbFeature
@@ -1662,8 +1662,7 @@ struct AbFeature
     std::vector<double> ms;
 };
 
-static void ReadBackRaw(Gpu& g, ID3D12Resource* output, UINT w, UINT h, std::vector<float>& rgb,
-                                        uint32_t& crc)
+static void ReadBackRaw(Gpu& g, ID3D12Resource* output, UINT w, UINT h, std::vector<float>& rgb, uint32_t& crc)
 {
     D3D12_RESOURCE_DESC d = output->GetDesc();
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp;
@@ -1714,9 +1713,8 @@ static double DbTo(const std::vector<float>& a, const std::vector<float>& ref)
     return -10 * std::log10(std::max(sum / (double) ref.size(), 1e-12));
 }
 
-static int ModeAb(Gpu& g, const wchar_t* pack, int set, const std::wstring& packB, int setB, UINT w, UINT h,
-                  int rounds, int frames, const std::wstring& dds, const std::wstring& only,
-                  const std::wstring& outFile)
+static int ModeAb(Gpu& g, const wchar_t* pack, int set, const std::wstring& packB, int setB, UINT w, UINT h, int rounds,
+                  int frames, const std::wstring& dds, const std::wstring& only, const std::wstring& outFile)
 {
     const bool wantA = only.find(L'a') != std::wstring::npos, wantB = only.find(L'b') != std::wstring::npos;
     if (!wantA && !wantB)
@@ -1755,7 +1753,8 @@ static int ModeAb(Gpu& g, const wchar_t* pack, int set, const std::wstring& pack
                 continue;
             AbFeature& f = feats[which];
             // the router tells the pack folder (the kernels) for either model, Model B's folder on top
-            const bool ok = Eng::configure(pack, set) != 0 && (which == 0 || (gConfigureB && gConfigureB(packB.c_str(), setB) != 0));
+            const bool ok = Eng::configure(pack, set) != 0 &&
+                            (which == 0 || (gConfigureB && gConfigureB(packB.c_str(), setB) != 0));
             if (!ok)
             {
                 printf("%s configure failed: %s\n", f.name, Eng::error());
@@ -1763,8 +1762,8 @@ static int ModeAb(Gpu& g, const wchar_t* pack, int set, const std::wstring& pack
             }
             f.output = Tex(g, w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                            D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            f.feat = Eng::create(nullptr, nullptr, g.dev.Get(), nullptr, nullptr, w, h, which == 0 ? 1 : 2, 1.f, 0,
-                                 1.f, 0.f, -1.f, 1, 1);
+            f.feat = Eng::create(nullptr, nullptr, g.dev.Get(), nullptr, nullptr, w, h, which == 0 ? 1 : 2, 1.f, 0, 1.f,
+                                 0.f, -1.f, 1, 1);
             if (!f.feat)
             {
                 printf("%s create failed: %s\n", f.name, Eng::error());

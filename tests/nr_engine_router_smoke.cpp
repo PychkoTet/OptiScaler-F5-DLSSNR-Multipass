@@ -717,8 +717,14 @@ int main()
         static std::vector<int> presets;
         static std::vector<std::pair<std::wstring, int>> configuredB;
         static bool configureBFails = false;
+        static int configuredA = 0;
         struct B
         {
+            static int ConfigureA(const wchar_t*, int)
+            {
+                ++configuredA;
+                return 1;
+            }
             static void* __cdecl Create(const wchar_t*, const wchar_t*, ID3D12Device*, ID3D12GraphicsCommandList*, void*,
                                         unsigned, unsigned, int preset, float, int, float, float, float, int, int)
             {
@@ -737,6 +743,7 @@ int main()
         {
             Plugin p = PluginStub<1>::Make(false, true);
             p.create = B::Create;
+            p.configure = B::ConfigureA;
             if (withB)
                 p.configureB = B::ConfigureB;
             return p;
@@ -747,7 +754,7 @@ int main()
         r.SetForwarder({ FwdCreate, FwdEval, FwdRelease, nullptr });
         r.SetWatcher(Watcher, AddRef);
         r.SetPlugin(make(true));
-        r.SetState(true, true, L"C:\pack\int8");
+        r.SetState(true, true, L"C:/pack/int8");
         r.SetWeights(1);
         // no Model B yet (the set has none): Preset B and Default are the forwarder's, as before
         CHECK(r.PassRunsOnEngine(1) && !r.PassRunsOnEngine(2) && !r.PassRunsOnEngine(0) && !r.ModelBReady());
@@ -756,14 +763,15 @@ int main()
         CHECK(r.Owns(a) && !r.Owns(viaDll) && g_fwdCreates == 1 && presets.size() == 1 && presets[0] == 1);
         r.Release(viaDll);
         // Model B ready: Preset B runs on the engine; Default and 3 only when the DLL has the small network
-        r.SetModelB(true, L"C:\set\modelB", 3);
+        r.SetModelB(true, L"C:/set/modelB", 3);
         CHECK(r.ModelBReady() && r.PassRunsOnEngine(2) && !r.PassRunsOnEngine(0) && !r.PassRunsOnEngine(3));
         r.SetDllSmall(true);
         CHECK(r.PassRunsOnEngine(0) && r.PassRunsOnEngine(3) && r.PassRunsOnEngine(1));
         r.SetDllSmall(false);
         void* b = CreateOn(r, 2, dev);
         CHECK(r.Owns(b) && presets.size() == 2 && presets[1] == 2);
-        CHECK(configuredB.size() == 1 && configuredB[0].first == L"C:\set\modelB" && configuredB[0].second == 3);
+        CHECK(configuredB.size() == 1 && configuredB[0].first == L"C:/set/modelB" && configuredB[0].second == 3);
+        CHECK(configuredA == 2); // the pack folder is told for a Model B create too (the kernels are the pack's)
         // Default on a DLL with the small network is Model B too, told as Preset B
         r.SetDllSmall(true);
         void* d = CreateOn(r, 0, dev);
@@ -783,11 +791,11 @@ int main()
         r.SetWeights(2); // other Model A weights: the Model A pass waits, the Model B one does not
         CHECK(r.HoldCreate(dev, 1, t0) && !r.HoldCreate(dev, 2, t0));
         r.SetWeights(1);
-        r.SetModelB(true, L"C:\set\modelB", 4); // another Model B weights number: B waits, A does not
+        r.SetModelB(true, L"C:/set/modelB", 4); // another Model B weights number: B waits, A does not
         CHECK(r.HoldCreate(dev, 2, t0 + seconds(10)) && !r.HoldCreate(dev, 1, t0 + seconds(10)));
         CHECK(!r.HoldCreate(dev, 0, t0 + seconds(10))); // a pass on the DLL never waits
         // the plugin refuses the Model B folder: an engine failure like Model A's (Base from now on)
-        r.SetModelB(true, L"C:\set\modelB", 5);
+        r.SetModelB(true, L"C:/set/modelB", 5);
         configureBFails = true;
         const int fwdBefore = g_fwdCreates;
         void* bad = CreateOn(r, 2, dev);
@@ -797,7 +805,7 @@ int main()
         configureBFails = false;
         // a new state starts without Model B (the checks run again); the page's try again clears the failure
         r.Retry();
-        r.SetState(true, true, L"C:\pack\int8");
+        r.SetState(true, true, L"C:/pack/int8");
         CHECK(!r.ModelBReady() && r.PassRunsOnEngine(1) && !r.PassRunsOnEngine(2));
         r.SetModelB(true, L"x", 3);
         CHECK(r.PassRunsOnEngine(2));
@@ -810,8 +818,8 @@ int main()
         old.SetForwarder({ FwdCreate, FwdEval, FwdRelease, nullptr });
         old.SetWatcher(Watcher, AddRef);
         old.SetPlugin(make(false));
-        old.SetState(true, true, L"C:\pack\int8");
-        old.SetModelB(true, L"C:\set\modelB", 3);
+        old.SetState(true, true, L"C:/pack/int8");
+        old.SetModelB(true, L"C:/set/modelB", 3);
         old.SetDllSmall(true);
         CHECK(!old.ModelBReady() && old.PassRunsOnEngine(1) && !old.PassRunsOnEngine(2) && !old.PassRunsOnEngine(0));
     }

@@ -240,7 +240,8 @@ inline void Verify(State* s, Job job)
                       dllReason.empty() ? std::string("its exports are incomplete") : dllReason);
     }
 
-    // A plugin that cannot run Model B (no export) is a set without it: the line names the plugin, as for a damaged file
+    // A plugin that cannot run Model B (no export) is a set without it: the line names the plugin, as for a damaged
+    // file
     if (!job.filesB.empty() && damaged.empty() && !dllFailed && damagedB.empty() && plugin.configureB == nullptr)
         damagedB = manifest.dll;
     const bool modelBOk = !job.filesB.empty() && damaged.empty() && !dllFailed && damagedB.empty();
@@ -424,8 +425,7 @@ inline bool NeedsRetry()
 {
     State& s = S();
     std::lock_guard<std::mutex> lock(s.mutex);
-    return !s.name.empty() &&
-           (!s.filesRefusal.empty() || !s.damaged.empty() || !s.damagedB.empty() || s.dllFailed);
+    return !s.name.empty() && (!s.filesRefusal.empty() || !s.damaged.empty() || !s.damagedB.empty() || s.dllFailed);
 }
 
 // The files of the latched engine set are being checked (a worker thread reads them, then loads the plugin). The render

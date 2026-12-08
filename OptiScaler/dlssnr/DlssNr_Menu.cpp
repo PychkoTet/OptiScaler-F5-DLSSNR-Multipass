@@ -786,9 +786,18 @@ static void ModelWeightsCombo(Config* config, bool modelA, const char* cardHelp,
     // driver proxy runs one pass.
     const unsigned passes =
         config->DlssNrUseProxy.value_or_default() ? 1u : std::max(1u, config->DlssNrPasses.value_or_default());
-    bool usesA = false, usesB = false;
+    // A pass the engine set runs as Model B uses the set's own small weights, not this list's: it is not a use of it
+    bool usesA = false, usesB = false, engineRunsB = false;
     for (unsigned pass = 0; pass < std::min(passes, 3u); ++pass)
-        (DlssNr::Profiles::PassPreset(*config, pass) == 1u ? usesA : usesB) = true;
+    {
+        const unsigned preset = DlssNr::Profiles::PassPreset(*config, pass);
+        const bool onEngineAsB = preset != 1u && DlssNr::Engine::PassOnEngine(preset);
+        engineRunsB = engineRunsB || onEngineAsB;
+        if (preset == 1u)
+            usesA = true;
+        else if (!onEngineAsB)
+            usesB = true;
+    }
     // One amber line at most: "not used now" says it all while no pass runs this model, whatever the forwarder did
     const auto warn = [](const char* text)
     {
@@ -796,6 +805,13 @@ static void ModelWeightsCombo(Config* config, bool modelA, const char* cardHelp,
         ImGui::TextWrapped("%s", text);
         ImGui::PopStyleColor();
     };
+    if (!modelA && engineRunsB && !usesB)
+    {
+        warn(DlssNr::EngineRules::WeightsBLine(
+                 DlssNr::KernelSetRules::Effective(config->DlssNrKernelSet.value_or_default()))
+                 .c_str());
+        return;
+    }
     if (DlssNr::WeightsRules::NotUsedNow(true, modelA, usesA, usesB))
     {
         warn(modelA ? "Not used now: no pass runs Preset A (on 310.9 DLLs)."
@@ -1217,7 +1233,8 @@ static void KernelPartsCard(Config* config, float menuResScale)
 }
 
 // The presets of the passes that run (the driver proxy runs one pass; passes beyond 3 use pass 1's), and whether the
-// engine set runs a given pass: it takes Preset A passes only, so a pass on Preset B or Default is the DLL's own
+// engine set runs a given pass (EngineRules::ModelFor: Preset A always, Preset B when the set has Model B, Default
+// only when the DLL has the small model too); any other pass is the DLL's own
 static std::vector<unsigned> RunningPassPresets(Config* config)
 {
     const unsigned passes =
@@ -1227,9 +1244,17 @@ static std::vector<unsigned> RunningPassPresets(Config* config)
         presets.push_back(DlssNr::Profiles::PassPreset(*config, pass));
     return presets;
 }
+// The presets the engine set runs, in words (the same rule as EngineRules::ModelFor)
+static const char* EnginePresetWords()
+{
+    auto& route = DlssNr::Engine::Route();
+    if (!route.ModelBReady())
+        return "Preset A";
+    return route.DllHasSmall() ? "Preset A, Preset B and Default" : "Preset A and Preset B";
+}
 static bool EngineRunsPass(Config* config, unsigned pass)
 {
-    return DlssNr::Engine::Route().WouldRun() && DlssNr::Profiles::PassPreset(*config, pass) == 1u;
+    return DlssNr::Engine::PassOnEngine(DlssNr::Profiles::PassPreset(*config, pass));
 }
 
 // The Kernels page: the kernel set, and what the forwarder did with it. The set can only be changed while Neural
@@ -1363,7 +1388,8 @@ static void RenderKernelsPage(Config* config, float menuResScale)
             in.engine = DlssNr::Engine::Input();
             in.engine.gpuName = in.gpu;
             in.engine.featureBuilt = snap.featureBuilt;
-            in.engine.anyPassOnEngine = std::find(passPresets.begin(), passPresets.end(), 1u) != passPresets.end();
+            in.engine.anyPassOnEngine = std::any_of(passPresets.begin(), passPresets.end(), [](unsigned preset)
+                                                    { return DlssNr::Engine::PassOnEngine(preset); });
         }
         const auto status = DlssNr::KernelSetRules::StatusFor(in);
         using Severity = DlssNr::KernelSetRules::Severity;
@@ -1388,10 +1414,15 @@ static void RenderKernelsPage(Config* config, float menuResScale)
 
         if (engineChosen)
         {
-            // Only Preset A runs on the engine; every other pass keeps the DLL's own kernels, said per pass
-            for (const auto& text : DlssNr::EngineRules::PassLines(passPresets))
+            // Preset A always runs on the engine, Preset B when the set has its Model B ready; every other pass keeps
+            // the DLL's own kernels, said per pass
+            const bool modelBReady = in.engine.modelBReady;
+            const bool dllSmall = DlssNr::Engine::Route().DllHasSmall();
+            for (const auto& text : DlssNr::EngineRules::PassLines(passPresets, modelBReady, dllSmall))
                 line(amber, text);
-            ImGui::TextDisabled("Preset A runs this set; Preset B and Default run the DLL's own kernels.");
+            if (!in.engine.modelBFile.empty())
+                line(amber, DlssNr::EngineRules::ModelBLine(in.engine.modelBFile));
+            ImGui::TextDisabled("%s", DlssNr::EngineRules::PresetsLine(modelBReady, dllSmall).c_str());
 
             // The weights this set offers (names from its manifest), kept in the same Preset A weights setting
             auto& option = config->DlssNrWeightsSetA;
@@ -4509,11 +4540,12 @@ static void RenderOptionsPage(Config* config, float menuResScale, const NrCommon
         const bool engineRuns = DlssNr::Engine::EngineRunning();
         const auto engineKind = DlssNr::Engine::LatchedKindNow();
         const bool engineReuses = engineRuns && DlssNr::EngineRules::KindHasReuse(engineKind);
-        // A pass on Preset B or Default keeps the DLL's own kernels beside the engine's Preset A passes: its Reuse
-        // setting is the one of those kernels (fp8 or plain FP16)
+        // A pass the set does not run (Preset B without its Model B, Default on a DLL without the small model) keeps
+        // the DLL's own kernels beside the engine's passes: its Reuse setting is the one of those kernels (fp8 or
+        // plain FP16)
         const auto runPresets = RunningPassPresets(config);
-        const bool dllPasses = !engineRuns || std::any_of(runPresets.begin(), runPresets.end(),
-                                                          [](unsigned preset) { return preset != 1u; });
+        const bool dllPasses = !engineRuns || std::any_of(runPresets.begin(), runPresets.end(), [](unsigned preset)
+                                                          { return !DlssNr::Engine::PassOnEngine(preset); });
         const bool everyPassOnEngine = engineRuns && !dllPasses;
         const bool kernelsSeen =
             engineRuns ? (!dllPasses || DlssNrNative::VitKernelsSeen()) : DlssNrNative::VitKernelsSeen();
@@ -4531,12 +4563,13 @@ static void RenderOptionsPage(Config* config, float menuResScale, const NrCommon
                                               : "Reuse bottleneck: FP8 kernels",
                                 &vitReuse))
                 config->DlssNrVitEvery = vitReuse ? 2u : 1u;
-            HelpMarker(engineRuns && !engineReuses
-                           ? "Reuses the model's slowest-changing stage every other frame. It does not apply to the "
-                             "INT8 and FP8 sets: their Preset A passes run in full every frame. Passes on the DLL's "
-                             "own kernels follow it. On by default."
-                           : "Reuses the model's slowest-changing stage every other frame. Saves about a tenth of NR's "
-                             "GPU time; fast motion can look slightly softer. On by default.");
+            HelpMarker(
+                engineRuns && !engineReuses
+                    ? "Reuses the model's slowest-changing stage every other frame. It does not apply to the "
+                      "INT8 and FP8 sets: the passes they run compute the whole model every frame. Passes on the DLL's "
+                      "own kernels follow it. On by default."
+                    : "Reuses the model's slowest-changing stage every other frame. Saves about a tenth of NR's "
+                      "GPU time; fast motion can look slightly softer. On by default.");
             ImGui::EndDisabled();
             if (everyPassOnEngine && !engineReuses)
                 ImGui::TextDisabled("Not available: every pass runs on the %s engine, which computes the whole model "
@@ -4553,7 +4586,9 @@ static void RenderOptionsPage(Config* config, float menuResScale, const NrCommon
         }
         ImGui::TextDisabled(
             "Kernel set in use: %s",
-            engineRuns ? (std::string(DlssNr::EngineRules::KindLabel(engineKind)) + " engine (Preset A)").c_str()
+            engineRuns ? (std::string(DlssNr::EngineRules::KindLabel(engineKind)) +
+                          (DlssNr::Engine::Route().ModelBReady() ? " engine (Preset A and B)" : " engine (Preset A)"))
+                             .c_str()
                        : kernelSet);
         if (precisionChoice > 0 && DlssNr::IsRunningVk())
         {
@@ -6374,8 +6409,8 @@ static void RenderPassesPage(Config* config, float menuResScale)
         // else as the plain "Mask in use" line
         if (EngineRunsPass(config, 0))
             TextWrappedColoured(ImVec4(1.0f, 0.75f, 0.3f, 1.0f),
-                                "Model mask unavailable: the %s engine set runs Preset A (colour test is used)",
-                                DlssNr::Engine::LatchedLabel());
+                                "Model mask unavailable: the %s engine set runs %s (colour test is used)",
+                                DlssNr::Engine::LatchedLabel(), EnginePresetWords());
         else if (source == (int) DlssNrSkinMask::kModel && seen && !inUse)
             TextWrappedColoured(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "Model mask unavailable: %s",
                                 vulkanApi ? "Direct3D 12 only" : DlssNrSkinMask::WhyText(why, SkinReaderNow(config)));
@@ -6429,9 +6464,9 @@ static void RenderPassesPage(Config* config, float menuResScale)
         if (engineOn)
             TextWrappedColoured(kWarnAmber,
                                 enginePickOther ? "Off: the %s engine set runs a pass chosen in Apply on. Pick a pass "
-                                                  "on Preset B."
-                                                : "Not available while the %s engine set runs Preset A on pass 1.",
-                                DlssNr::Engine::LatchedLabel());
+                                                  "the DLL runs (not %s)."
+                                                : "Not available while the %s engine set runs pass 1 (%s).",
+                                DlssNr::Engine::LatchedLabel(), EnginePresetWords());
         else if (vulkanApi)
             ImGui::TextColored(kWarnAmber, "Direct3D 12 only: not available on this API");
         else if (!tapOn)

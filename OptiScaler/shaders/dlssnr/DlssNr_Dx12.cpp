@@ -866,6 +866,39 @@ std::optional<std::filesystem::path> FindSelectedModel()
     return path;
 }
 
+// Tells the engine router whether the model DLL has the small network (310.9.16 and newer: EngineRules::SmallModelIn
+// of its file version). The router needs it to know if Default and the legacy Preset 3, which the DLL runs as the small
+// network, may run on an engine set's Model B. Only asked while an engine set is latched; once the DLL file is found
+// the answer stays (it does not change in a session). A file that cannot be found or read leaves it "not known": those
+// passes stay on the DLL.
+void NoteModelDllVersion()
+{
+    static bool known = false;
+    static std::chrono::steady_clock::time_point nextLook {};
+
+    if (known || !DlssNr::Engine::EngineSetLatched())
+        return;
+
+    const auto now = std::chrono::steady_clock::now();
+
+    if (now < nextLook)
+        return;
+
+    nextLook = now + std::chrono::seconds(2);
+    const auto snippet = FindSelectedModel();
+
+    if (!snippet.has_value())
+        return;
+
+    version_t version {};
+    const bool read = Util::GetFileVersion(snippet->wstring(), &version);
+    known = true;
+    DlssNr::Engine::SetModelDll(read && DlssNr::EngineRules::SmallModelIn(version.major, version.minor, version.patch));
+    LOG_INFO("DLSS-NR: the model DLL is version {}.{}.{}; {}", version.major, version.minor, version.patch,
+             DlssNr::Engine::Route().DllHasSmall() ? "it has the small network (Preset B and Default)"
+                                                   : "it is not known to have the small network");
+}
+
 // The router's three calls, in the forwarder's own shapes (g_nr.create / evaluate / release point at these)
 // Defined further down
 void ParkEngineDevices();
@@ -2585,8 +2618,11 @@ void SetExtras(const Config& cfg, ID3D12Resource* ui, ID3D12Resource* backbuffer
 void SelectWeights(const Config& cfg, bool primary = false)
 {
     // With an engine set latched the Preset A weights name is the engine's (Original, 2xPass, 3xPass): the plugin gets
-    // its number, the DLL gets none (a pass the engine does not run uses Base kernels and the stock Preset A weights)
+    // its number, the DLL gets none (a pass the engine does not run uses Base kernels and the stock Preset A weights).
+    // The Preset B weights set is still handed to the DLL for the passes it runs; a Preset B pass on the engine uses
+    // the set's own Model B weights and never reads it.
     const bool engineSet = DlssNr::Engine::EngineSetLatched();
+    NoteModelDllVersion();
     DlssNr::Weights::Select(g_nr.weightsSelect, engineSet ? std::string() : cfg.DlssNrWeightsSetA.value_or_default(),
                             cfg.DlssNrWeightsSetB.value_or_default(), "");
     // The number the files were checked for, not a second read of the setting (it can move between the check and here)
@@ -3141,6 +3177,8 @@ void LatchKernelSet(const Config& cfg)
     // Every look, not only where the forwarder is loaded: a game that starts with Neural Rendering off still gives the
     // engine the driver's own entry point before its files are checked
     DlssNr::Engine::SetDriverQuery((void*) NvApiHooks::o_NvAPI_QueryInterface);
+    // Before the surfaces are made: which passes the engine runs depends on whether the model DLL has the small network
+    NoteModelDllVersion();
     // A flip of the Neural Rendering switch looks again at an engine set that was refused or damaged (a folder may have
     // been put there since)
     DlssNr::Engine::OnLatch(DlssNr::KernelSet::Latched(cfg.DlssNrKernelSet.value_or_default()),
@@ -4423,16 +4461,18 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
         lastGameFormat = desc.Format;
         g_nr.lastBeforeUpscale = frame.BeforeUpscale;
     }
-    // The surfaces are shared by every pass: they are made for the engine when any pass runs on it, not only pass 1
+    // The surfaces are shared by every pass: they are made for the engine when any pass runs on it (Model A on Preset
+    // A, Model B on Preset B and, on a DLL with the small network, Default), not only pass 1
     const unsigned int passesNow =
         cfg.DlssNrUseProxy.value_or_default()
             ? 1u
             : std::clamp(cfg.DlssNrPasses.value_or_default(), 1u,
                          cfg.DlssNrUnlockPasses.value_or_default() ? DlssNr::MaxPassCount
                                                                    : DlssNr::DefaultMaxPassCount);
-    const bool engineWide =
-        DlssNr::EngineRules::AnyPassUsesEngine(DlssNr::Engine::EngineSetLatched(), DlssNr::Engine::Route().WouldRun(),
-                                               passesNow, [&](unsigned pass) { return PassPreset(cfg, pass); });
+    const bool engineWide = DlssNr::EngineRules::AnyPassUsesEngine(
+        DlssNr::Engine::EngineSetLatched(), DlssNr::Engine::Route().WouldRun(), passesNow,
+        [&](unsigned pass) { return PassPreset(cfg, pass); }, DlssNr::Engine::Route().ModelBReady(),
+        DlssNr::Engine::Route().DllHasSmall());
     const auto colourFormat =
         (DXGI_FORMAT) DlssNr::CanonicalColourFormat((int) desc.Format, g_nr.floatFlipSeen, engineWide);
     const auto active =
@@ -4743,10 +4783,11 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
         regionFacts.tooManyLooks = g_nr.regionPlan.tooMany;
         regionFacts.gameMask = false;
         regionFacts.passFailed = g_nr.regionFailed;
-        // An engine set ignores the control texture, and the skin scores come from pass 1 in the DLL
-        regionFacts.engineRunsPass = DlssNrRegionLook::EngineBlocks(
-            regionPassSetting, requestedPasses,
-            [&](unsigned pass) { return DlssNr::Engine::Route().WouldRun() && PassPreset(cfg, pass) == 1; });
+        // An engine set ignores the control texture, and the skin scores come from pass 1 in the DLL: true for any
+        // pass the engine runs, Model A or Model B
+        regionFacts.engineRunsPass =
+            DlssNrRegionLook::EngineBlocks(regionPassSetting, requestedPasses, [&](unsigned pass)
+                                           { return DlssNr::Engine::PassOnEngine(PassPreset(cfg, pass)); });
         regionWhy = DlssNrRegionLook::Decide(regionFacts);
         g_nr.regionActive = regionWhy == DlssNrRegionLook::Why::None;
     }
@@ -5093,10 +5134,15 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
         SelectWeights(cfg, true);
         // INT8 and FP8 keep each weights name on the GPU until the set's objects of the device are released (hundreds
         // of MB): after a change of weights the new feature waits for the old ones to go, a few frames without the
-        // pass, instead of holding both. Bounded (Router::HoldCreate), and nothing here is a failure.
+        // pass, instead of holding both. Bounded (Router::HoldCreate), and nothing here is a failure. Model A and Model
+        // B weigh their own weights apart, so the presets of every requested pass are asked (a pass 1 on Preset B does
+        // not stand in for a pass 2 on Preset A).
         {
             static bool holdLogged = false;
-            if (DlssNr::Engine::Route().HoldCreate(device, (int) PassPreset(cfg, 0)))
+            std::vector<int> presets;
+            for (unsigned int pass = 0; pass < requestedPasses; ++pass)
+                presets.push_back((int) PassPreset(cfg, pass));
+            if (DlssNr::Engine::Route().HoldCreateAny(device, presets))
             {
                 if (!holdLogged)
                     LOG_INFO("DLSS-NR: waiting for the earlier {} weights to leave the GPU before the new ones load",

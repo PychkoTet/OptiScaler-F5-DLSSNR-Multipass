@@ -1,13 +1,13 @@
 #pragma once
 // Engine sets: which backend a feature belongs to. The render path calls ONE create / evaluate / release; these decide
 // per call. A pass of a latched, ready engine set that EngineRules::ModelFor gives a model (Preset A: Model A; with an
-// INT8 set that has Model B ready, also Preset B and, on a DLL with the small network, Default) goes to that set's plugin
-// DLL (NVFP4, INT8 or FP8); every other pass, and a pass the engine could not create, goes to the forwarder as before.
-// The plugin is told which model with the preset of its create: 1 = Model A, 2 = Model B. A feature is released by the
-// backend that made it: the router keeps, for each feature, the plugin that created it, because the latched set may
-// have changed since (features parked behind a fence outlive a switch) and every set folder has its own plugin DLL that
-// stays loaded. The same goes for the devices a plugin made objects on and for the buffers it set aside: they are told
-// apart by plugin. Plain code with function pointers for both backends, no config and no D3D12 headers, so
+// INT8 set that has Model B ready, also Preset B and, on a DLL with the small network, Default) goes to that set's
+// plugin DLL (NVFP4, INT8 or FP8); every other pass, and a pass the engine could not create, goes to the forwarder as
+// before. The plugin is told which model with the preset of its create: 1 = Model A, 2 = Model B. A feature is released
+// by the backend that made it: the router keeps, for each feature, the plugin that created it, because the latched set
+// may have changed since (features parked behind a fence outlive a switch) and every set folder has its own plugin DLL
+// that stays loaded. The same goes for the devices a plugin made objects on and for the buffers it set aside: they are
+// told apart by plugin. Plain code with function pointers for both backends, no config and no D3D12 headers, so
 // tests/nr_engine_router_smoke.cpp runs it with stubs.
 //
 // Reuse bottleneck for an engine feature follows [DlssNr] VitEvery where the plugin's kind can do it (Plugin::reuse):
@@ -216,8 +216,8 @@ class Router
         std::lock_guard<std::mutex> lock(_m);
         return _latched && _ready && !_failedEarlier;
     }
-    // Would a pass on this preset run on the engine now (EngineRules::ModelFor): the one answer for the render path, the
-    // per-region look and the page
+    // Would a pass on this preset run on the engine now (EngineRules::ModelFor): the one answer for the render path,
+    // the per-region look and the page
     bool PassRunsOnEngine(unsigned preset)
     {
         std::lock_guard<std::mutex> lock(_m);
@@ -280,7 +280,8 @@ class Router
             std::string failure;
             // The preset the plugin is told is the network it runs, whatever the game's preset value was
             // The pack folder (the kernels) is told for either model; Model B's folder and weights number come on top
-            if (!plugin.configure(pack.c_str(), weights) || (modelB && !plugin.configureB(packB.c_str(), weightsOfModel)))
+            if (!plugin.configure(pack.c_str(), weights) ||
+                (modelB && !plugin.configureB(packB.c_str(), weightsOfModel)))
                 failure = ErrorOf(plugin.error);
             else if ((feature = plugin.create(snippet, data, device, cmd, caps, w, h, modelB ? 2 : 1, intensity, style,
                                               structure, tone, skin, autoMask, uiCorrection)) == nullptr)
@@ -483,15 +484,26 @@ class Router
                     std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now(),
                     std::chrono::milliseconds limit = kHoldLimit)
     {
+        return HoldCreateAny(device, { preset }, now, limit);
+    }
+    // The same for the presets of several passes at once: the create waits when ANY of them would. One call keeps the
+    // wait's clock (separate calls per pass would restart it every time one of them was not waiting).
+    bool HoldCreateAny(ID3D12Device* device, const std::vector<int>& presets,
+                       std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now(),
+                       std::chrono::milliseconds limit = kHoldLimit)
+    {
         std::lock_guard<std::mutex> lock(_m);
-        const EngineRules::Net net = EngineRules::ModelFor(FactsLocked(), (unsigned) preset);
         bool needed = false;
-        if (net != EngineRules::Net::None && _plugin.holdsWeights && device != nullptr)
+        for (const int preset : presets)
         {
+            const EngineRules::Net net = EngineRules::ModelFor(FactsLocked(), (unsigned) preset);
+            if (net == EngineRules::Net::None || !_plugin.holdsWeights || device == nullptr)
+                continue;
             const bool modelB = net == EngineRules::Net::B;
             const auto& held = modelB ? _deviceWeightsB : _deviceWeights;
             const auto it = held.find(DeviceKey(_plugin.id, device));
-            needed = it != held.end() && !it->second.empty() && it->second.count(modelB ? _weightsB : _weights) == 0;
+            needed = needed ||
+                     (it != held.end() && !it->second.empty() && it->second.count(modelB ? _weightsB : _weights) == 0);
         }
         if (!needed)
         {
@@ -699,14 +711,15 @@ class Router
     bool _ready = false;
     std::wstring _packDir;
     int _weights = 0;
-    bool _modelB = false;     // Model B's files are checked (SetModelB)
-    bool _dllSmall = false;   // the model DLL has the small network
-    std::wstring _packDirB;   // Model B's folder
-    int _weightsB = 0;        // Model B's weights number
+    bool _modelB = false;   // Model B's files are checked (SetModelB)
+    bool _dllSmall = false; // the model DLL has the small network
+    std::wstring _packDirB; // Model B's folder
+    int _weightsB = 0;      // Model B's weights number
     EvalHints _hints;
     std::map<void*, Feature> _features;
     std::map<std::pair<uintptr_t, ID3D12Device*>, Plugin> _devices;              // (plugin id, device) -> that plugin
-    std::map<std::pair<uintptr_t, ID3D12Device*>, std::set<int>> _deviceWeights; // Model A weights each plugin keeps per device
+    std::map<std::pair<uintptr_t, ID3D12Device*>, std::set<int>>
+        _deviceWeights; // Model A weights each plugin keeps per device
     std::map<std::pair<uintptr_t, ID3D12Device*>, std::set<int>> _deviceWeightsB; // and Model B's
     bool _holding = false, _holdGaveUp = false;
     std::chrono::steady_clock::time_point _holdSince {}, _holdLast {};
