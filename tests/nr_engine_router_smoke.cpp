@@ -794,15 +794,52 @@ int main()
         r.SetModelB(true, L"C:/set/modelB", 4); // another Model B weights number: B waits, A does not
         CHECK(r.HoldCreate(dev, 2, t0 + seconds(10)) && !r.HoldCreate(dev, 1, t0 + seconds(10)));
         CHECK(!r.HoldCreate(dev, 0, t0 + seconds(10))); // a pass on the DLL never waits
-        // the plugin refuses the Model B folder: an engine failure like Model A's (Base from now on)
+        // Several passes at once (pass 1 on Preset B, pass 2 on Preset A with changed Model A weights): the wait is for
+        // any of them, one clock, and never longer than the one limit
+        r.SetModelB(true, L"C:/set/modelB", 3);
+        r.SetWeights(2);
+        const auto t1 = steady_clock::time_point(seconds(200));
+        CHECK(!r.HoldCreate(dev, 2, t1));                    // Model B alone has its weights on the GPU
+        CHECK(r.HoldCreateAny(dev, { 2, 1 }, t1));           // the changed Model A weights of pass 2 make it wait
+        CHECK(r.HoldCreateAny(dev, { 2, 1 }, t1 + seconds(2)));
+        CHECK(!r.HoldCreateAny(dev, { 2, 1 }, t1 + seconds(4))); // gave up after the limit: the create goes on
+        CHECK(!r.HoldCreateAny(dev, { 2, 0 }, t1 + seconds(5))); // nothing to wait for
+        r.SetWeights(1);
+        // Only Model B drops when its create fails (the plugin refuses the folder): Model A keeps running, Preset B
+        // runs on the DLL, and nothing loops
         r.SetModelB(true, L"C:/set/modelB", 5);
         configureBFails = true;
         const int fwdBefore = g_fwdCreates;
+        const size_t configuredBBefore = configuredB.size();
         void* bad = CreateOn(r, 2, dev);
-        CHECK(!r.Owns(bad) && g_fwdCreates == fwdBefore + 1 && r.FailedEarlier() && !r.WouldRun());
-        CHECK(!r.PassRunsOnEngine(1) && !r.PassRunsOnEngine(2));
-        r.Release(bad);
+        CHECK(!r.Owns(bad) && g_fwdCreates == fwdBefore + 1);
+        CHECK(!r.FailedEarlier() && r.WouldRun() && r.ModelBFailed() && !r.ModelBReady());
+        CHECK(r.PassRunsOnEngine(1) && !r.PassRunsOnEngine(2));
         configureBFails = false;
+        void* bad2 = CreateOn(r, 2, dev); // straight to the DLL: the plugin is not asked again
+        CHECK(!r.Owns(bad2) && configuredB.size() == configuredBBefore + 1);
+        void* pass1 = CreateOn(r, 1, dev); // pass 1 on Model A runs beside the failed pass 2
+        CHECK(r.Owns(pass1) && Eval(r, a) == 1 && Eval(r, pass1) == 1);
+        r.Release(bad);
+        r.Release(bad2);
+        r.Release(pass1);
+        // Try again gives Preset B another go
+        r.Retry();
+        CHECK(!r.ModelBFailed() && r.ModelBReady() && r.PassRunsOnEngine(2));
+        void* again = CreateOn(r, 2, dev);
+        CHECK(r.Owns(again));
+        // A Model B evaluation that fails drops Model B only (the frame passes through once); Model A goes on
+        PluginStub<1>::failEvals = true;
+        CHECK(Eval(r, again) == 0);
+        PluginStub<1>::failEvals = false;
+        CHECK(r.TakeEvalFailure() && r.ModelBFailed() && !r.FailedEarlier() && r.WouldRun());
+        CHECK(r.PassRunsOnEngine(1) && !r.PassRunsOnEngine(2) && Eval(r, a) == 1);
+        // a Model A evaluation that fails still takes the whole engine off (Base from now on)
+        PluginStub<1>::failEvals = true;
+        CHECK(Eval(r, a) == 0);
+        PluginStub<1>::failEvals = false;
+        CHECK(r.FailedEarlier() && !r.WouldRun() && !r.PassRunsOnEngine(1));
+        r.Release(again);
         // a new state starts without Model B (the checks run again); the page's try again clears the failure
         r.Retry();
         r.SetState(true, true, L"C:/pack/int8");

@@ -165,6 +165,8 @@ class Router
     {
         std::lock_guard<std::mutex> lock(_m);
         _modelB = ready;
+        _modelBFailed = false;
+        _reasonB.clear();
         _packDirB = folderB;
         _weightsB = weights;
     }
@@ -196,6 +198,8 @@ class Router
         _reason.clear();
         _failedEarlier = false;
         _evalFailed = false;
+        _modelBFailed = false; // Try again gives Preset B another go on the set
+        _reasonB.clear();
     }
     // True once after an engine evaluation failed (the frame passes through unchanged, Base is built next)
     bool TakeEvalFailure()
@@ -227,7 +231,19 @@ class Router
     bool ModelBReady()
     {
         std::lock_guard<std::mutex> lock(_m);
-        return _modelB && _plugin.configureB != nullptr;
+        return _modelB && _plugin.configureB != nullptr && !_modelBFailed;
+    }
+    // A Model B create or evaluate failed: Preset B runs on the DLL from now on, Model A is not touched, until Retry.
+    // The reason is the plugin's own words.
+    bool ModelBFailed()
+    {
+        std::lock_guard<std::mutex> lock(_m);
+        return _modelBFailed;
+    }
+    std::string ModelBReason()
+    {
+        std::lock_guard<std::mutex> lock(_m);
+        return _reasonB;
     }
     bool DllHasSmall()
     {
@@ -292,13 +308,18 @@ class Router
                 Feature f;
                 f.device = device;
                 f.plugin = plugin;
+                f.modelB = modelB;
                 _features[feature] = f;
                 _everRan = true;
                 ++_counters.engineCreates;
                 RetireLocked(device, plugin);
                 return feature;
             }
-            NoteFailureLocked(failure);
+            // A Model B that cannot start only takes Preset B off the engine; a Model A failure takes the engine off
+            if (modelB)
+                NoteModelBFailureLocked(failure);
+            else
+                NoteFailureLocked(failure);
             ++_counters.engineFallbacks;
             ++_counters.forwarderCreates;
             // A create that failed half way may have left buffers behind: whatever the plugin keeps for a size that
@@ -328,6 +349,7 @@ class Router
         Plugin plugin;
         Forwarder fwd;
         EngineRules::ReuseMode mode = EngineRules::ReuseMode::Off;
+        bool modelBFeature = false;
         {
             std::lock_guard<std::mutex> lock(_m);
             auto it = _features.find(feature);
@@ -344,6 +366,7 @@ class Router
                 const auto state = f.save ? (EngineRules::SaveState) f.save->load() : EngineRules::SaveState::None;
                 // The plugin that made the feature runs it, whatever set is latched now
                 plugin = f.plugin;
+                modelBFeature = f.modelB;
                 if (plugin.reuse)
                     mode = EngineRules::ChooseReuse(_hints.every, _hints.slot, reset != 0, _hints.forcedFull,
                                                     EngineRules::SaveUsable(state), f.skips);
@@ -376,7 +399,12 @@ class Router
             // earlier set failing says nothing about the set the player runs
             if (plugin.id == _plugin.id)
             {
-                NoteFailureLocked(error);
+                // Model B failing leaves Model A running: only Preset B moves to the DLL (the frame still passes
+                // through once, and the next build gives Preset B to the DLL)
+                if (modelBFeature)
+                    NoteModelBFailureLocked(error);
+                else
+                    NoteFailureLocked(error);
                 _evalFailed = true;
             }
             if (it != _features.end())
@@ -658,6 +686,7 @@ class Router
         Plugin plugin;                          // the plugin that made it (release and evaluate go there)
         std::shared_ptr<std::atomic<int>> save; // where the kept ViT result stands (EngineRules::SaveState)
         unsigned int skips = 0;                 // evaluations in a row that reused it
+        bool modelB = false;                    // it runs Model B (a failure of it is Preset B's alone)
     };
     static std::string ErrorOf(const char* (*error)())
     {
@@ -670,10 +699,16 @@ class Router
         _failedEarlier = true;
         _ready = false;
     }
+    void NoteModelBFailureLocked(const std::string& why)
+    {
+        _modelBFailed = true;
+        _reasonB = why;
+    }
     // What EngineRules::ModelFor is asked with. A failed engine runs nothing (Base), like WouldRun.
     EngineRules::PassFacts FactsLocked() const
     {
-        return { _latched, _ready && !_failedEarlier, _modelB && _plugin.configureB != nullptr, _dllSmall };
+        return { _latched, _ready && !_failedEarlier, _modelB && _plugin.configureB != nullptr && !_modelBFailed,
+                 _dllSmall };
     }
     static std::pair<uintptr_t, ID3D12Device*> DeviceKey(uintptr_t pluginId, ID3D12Device* device)
     {
@@ -711,10 +746,12 @@ class Router
     bool _ready = false;
     std::wstring _packDir;
     int _weights = 0;
-    bool _modelB = false;   // Model B's files are checked (SetModelB)
-    bool _dllSmall = false; // the model DLL has the small network
-    std::wstring _packDirB; // Model B's folder
-    int _weightsB = 0;      // Model B's weights number
+    bool _modelB = false;       // Model B's files are checked (SetModelB)
+    bool _modelBFailed = false; // a Model B create or evaluate failed (until Retry)
+    std::string _reasonB;       // ... and why
+    bool _dllSmall = false;     // the model DLL has the small network
+    std::wstring _packDirB;     // Model B's folder
+    int _weightsB = 0;          // Model B's weights number
     EvalHints _hints;
     std::map<void*, Feature> _features;
     std::map<std::pair<uintptr_t, ID3D12Device*>, Plugin> _devices;              // (plugin id, device) -> that plugin

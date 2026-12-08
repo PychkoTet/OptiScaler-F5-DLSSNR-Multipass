@@ -229,44 +229,88 @@ int main()
         CHECK(StatusFor(idle).text == "No pass runs on this set: INT8 is not used" && StatusFor(idle).severity == 2);
     }
 
-    // Model B keys of set.txt: model_b=<weights number> and fileb.<n>=modelB/<file>|<size>|<CRC32>
+    // Model B keys of set.txt: model_b=<weights number> and fileb.<n>=modelB/<file>|<size>|<CRC32>. The list must hold
+    // modelB/modelB_i8.plan and modelB/int8_set<N>.bin and .txt. Any fault leaves the set valid without Model B (what an
+    // OptiScaler from before the keys sees), with the reason in modelBWarning; Model A's list is never touched.
     {
         const std::string i8 =
             "format=1\nname=INT8 A+B\nengine=int8\nengine_dll=nr_engine.dll\nweights.Original=1\nfile.1=nr_engine.dll|1|0\n";
-        const std::string b = "model_b=3\nfileb.1=modelB/modelB_i8.plan|100|A1B2C3D4\nfileb.2=modelB/int8_set3.bin|2000|FF\n";
+        const auto filesFor = [](int n)
+        {
+            const std::string stem = "modelB/int8_set" + std::to_string(n);
+            return "fileb.1=modelB/modelB_i8.plan|100|A1B2C3D4\nfileb.2=" + stem + ".bin|2000|FF\nfileb.3=" + stem +
+                   ".txt|50|1\n";
+        };
+        const std::string b = "model_b=3\n" + filesFor(3);
         const Manifest plain = ParseManifest(i8);
-        CHECK(plain.valid && !plain.hasModelB && plain.filesB.empty() && plain.modelB == 0);
+        CHECK(plain.valid && !plain.hasModelB && plain.filesB.empty() && plain.modelB == 0 && plain.modelBWarning.empty());
         const Manifest withB = ParseManifest(i8 + b);
-        CHECK(withB.valid && withB.hasModelB && withB.modelB == 3 && withB.filesB.size() == 2);
+        CHECK(withB.valid && withB.hasModelB && withB.modelB == 3 && withB.filesB.size() == 3 &&
+              withB.modelBWarning.empty());
         CHECK(withB.filesB[0].path == "modelB/modelB_i8.plan" && withB.filesB[0].size == 100 &&
               withB.filesB[0].crc == 0xA1B2C3D4u && withB.filesB[1].crc == 0xFFu);
-        CHECK(withB.files.size() == 1);                                     // Model A's list is not touched
-        CHECK(withB.TotalBytes() == 1 && withB.TotalBytesB() == 2100);      // each model's bytes apart
-        CHECK(NeededFiles(withB, 1).size() == 1);                           // Model A's files only
-        CHECK(ParseManifest(i8 + "model_b=7\nfileb.1=modelB/a|1|0\n").valid);
-        // the keys without the other, or on another kind, or outside modelB/, are not a usable list
-        CHECK(!ParseManifest(i8 + "model_b=3\n").valid);
-        CHECK(!ParseManifest(i8 + "fileb.1=modelB/a|1|0\n").valid);
-        CHECK(!ParseManifest(i8 + "model_b=0\nfileb.1=modelB/a|1|0\n").valid);
-        CHECK(!ParseManifest(i8 + "model_b=8\nfileb.1=modelB/a|1|0\n").valid);
-        CHECK(!ParseManifest(i8 + "model_b=x\nfileb.1=modelB/a|1|0\n").valid);
-        CHECK(!ParseManifest(i8 + "model_b=3\nfileb.1=int8/a|1|0\n").valid);
-        CHECK(!ParseManifest(i8 + "model_b=3\nfileb.1=modelB/../a|1|0\n").valid);
-        CHECK(!ParseManifest(i8 + "model_b=3\nfileb.1=/modelB/a|1|0\n").valid);
-        CHECK(!ParseManifest(i8 + "model_b=3\nfileb.1=modelB/a|1|0\nfileb.2=modelb/A|1|0\n").valid); // twice
-        CHECK(!ParseManifest(i8 + "model_b=3\nfileb.1=modelB/a|x|0\n").valid);
-        CHECK(!ParseManifest(i8 + "model_b=3\nfileb.1=modelB/a|1|0|w=1\n").valid);
-        CHECK(!ParseManifest(i8 + "model_b=3\nmodel_b=4\nfileb.1=modelB/a|1|0\n").valid);
-        CHECK(!ParseManifest(i8 + "model_b=3\nfileb.1=modelB/a|1|0\nfile.2=modelB/a|1|0\n").valid); // also in file.
+        CHECK(withB.files.size() == 1);                                // Model A's list is not touched
+        CHECK(withB.TotalBytes() == 1 && withB.TotalBytesB() == 2150); // each model's bytes apart
+        CHECK(NeededFiles(withB, 1).size() == 1);                      // Model A's files only
+        CHECK(ParseManifest(i8 + "model_b=7\n" + filesFor(7)).hasModelB);
+        // Every fault: the set stays valid and runs Model A, without Model B and with a reason
+        const auto noB = [&](const std::string& text)
+        {
+            const Manifest m = ParseManifest(text);
+            return m.valid && !m.hasModelB && m.filesB.empty() && m.modelB == 0 && !m.modelBWarning.empty() &&
+                   !m.files.empty();
+        };
+        CHECK(noB(i8 + "model_b=3\n"));
+        CHECK(noB(i8 + filesFor(3)));
+        CHECK(noB(i8 + "model_b=0\n" + filesFor(0)));
+        CHECK(noB(i8 + "model_b=8\n" + filesFor(8)));
+        CHECK(noB(i8 + "model_b=x\n" + filesFor(3)));
+        CHECK(noB(i8 + "model_b=3\nfileb.1=modelB/modelB_i8.plan|100|A\nfileb.2=modelB/int8_set3.bin|2000|FF\n")); // no .txt
+        CHECK(noB(i8 + "model_b=3\nfileb.1=modelB/int8_set3.bin|2000|FF\nfileb.2=modelB/int8_set3.txt|5|1\n"));   // no plan
+        CHECK(noB(i8 + "model_b=4\n" + filesFor(3))); // the files are for another weights number
+        CHECK(noB(i8 + b + "fileb.4=int8/a|1|0\n"));
+        CHECK(noB(i8 + b + "fileb.4=modelB/../a|1|0\n")); // path safety stays strict: never read
+        CHECK(noB(i8 + b + "fileb.4=/modelB/a|1|0\n"));
+        CHECK(noB(i8 + b + "fileb.4=modelb/INT8_SET3.BIN|1|0\n")); // twice
+        CHECK(noB(i8 + b + "fileb.4=modelB/a|x|0\n"));
+        CHECK(noB(i8 + b + "fileb.4=modelB/a|1|0|w=1\n"));
+        CHECK(noB(i8 + b + "model_b=4\n"));
+        CHECK(noB(i8 + b + "file.2=modelB/modelB_i8.plan|1|0\n")); // also in file.
+        // a fault in Model A's own list is still a damaged set (the Model B keys do not soften it)
+        CHECK(!ParseManifest(i8 + "file.2=../x|1|0\n" + b).valid);
         for (const char* kind : { "nvfp4", "fp8" })
         {
             std::string other = i8;
             other.replace(other.find("engine=int8"), 11, std::string("engine=") + kind);
             CHECK(ParseManifest(other).valid);
-            CHECK(!ParseManifest(other + b).valid);
+            CHECK(noB(other + b)); // Model B is for the INT8 engine only
         }
         // a files_from set keeps Model B's files in its own folder (beside the plugin)
-        CHECK(ParseManifest(std::string(i8) + "files_from=nvfp4\nhost_version=v0.10.3.2\n" + b).valid);
+        CHECK(ParseManifest(std::string(i8) + "files_from=nvfp4\nhost_version=v0.10.3.2\n" + b).hasModelB);
+        // What the page may say while a set that has Model B is being checked or is not latched yet
+        CHECK(ModelBShown(true, false) && !ModelBShown(true, true) && !ModelBShown(false, false));
+        CHECK(PassLines({ 1u, 2u }, ModelBShown(true, false), true).empty());
+        CHECK(PassLines({ 1u, 2u }, ModelBShown(true, true), true).size() == 1);
+        CHECK(ModelBOldLine("nr_engine.dll") ==
+              "Preset B runs the DLL's own kernels: nr_engine.dll is too old for it. Close the game and copy the "
+              "nr_kernels folder again");
+        CHECK(ModelBFailedLine("out of memory") == "Preset B runs the DLL's own kernels: out of memory");
+        // The status stays Active; Try again is offered when Model B's files are damaged or its create failed, not for
+        // an old plugin (looking again does not help) and not when nothing is wrong
+        EngineInput active;
+        active.kind = Kind::Int8;
+        active.name = "INT8 A+B";
+        active.featureBuilt = true;
+        active.engineRunning = true;
+        CHECK(StatusFor(active).severity == 1 && !StatusFor(active).retry);
+        active.modelBFile = "int8_set3.bin";
+        CHECK(StatusFor(active).severity == 1 && StatusFor(active).retry && active.ModelBRefused());
+        active.modelBFile.clear();
+        active.modelBOld = true;
+        CHECK(StatusFor(active).severity == 1 && !StatusFor(active).retry && active.ModelBRefused());
+        active.modelBOld = false;
+        active.modelBFailed = "x";
+        CHECK(StatusFor(active).retry && active.ModelBRefused());
     }
 
     // Reuse: VitEvery = 1 costs nothing (never asks for a save), 2 alternates, and nothing is restored from a list that
