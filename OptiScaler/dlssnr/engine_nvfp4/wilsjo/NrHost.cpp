@@ -423,6 +423,12 @@ std::unique_ptr<Host> Host::Create(ID3D12Device* device, const Options& options,
         codes.insert(code);
         ReadFolder(folder, code, choices);
     }
+    if (!options.fixes.empty())
+        for (auto& [launch, list] : choices)
+            for (auto& c : list) {
+                std::error_code error;
+                if (fs::exists(options.fixes / ModuleFile(c), error)) c.folder = options.fixes;
+            }
     if (options.mixedOriginal && set == 0)
         ReadFolder(options.plan.parent_path() / "mixed", "sm120", mixedChoices);
     for (const auto& c : codes) i->kindText += (i->kindText.empty() ? "" : "+") + c;

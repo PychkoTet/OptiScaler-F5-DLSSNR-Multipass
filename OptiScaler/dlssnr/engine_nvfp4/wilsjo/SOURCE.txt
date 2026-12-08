@@ -5,12 +5,13 @@ Repository : https://github.com/wilsjo2/OptiScaler-DLSSNR-PreSR-Multipass
 Version    : v0.10.3.2
 Commit     : ea5d6672a2c9eb4164fc4668ef580315ed52229d  (what the public tag v0.10.3.2 points to)
 Licence    : GNU General Public License v3.0 (LICENSE here is that repository's own file; ours is GPL-3.0 too)
-Copied     : 2026-12-08, byte for byte, then one edit of ours (below). Every file's git blob id below equals the blob id at that commit
+Copied     : 2026-12-08, byte for byte, then two small edits of ours (below). Every file's git blob id below equals the blob id at that commit
              (checked with the GitHub API, trees/<commit>?recursive=1). This folder has `* -text` in .gitattributes so
              line endings stay as they are.
 
-Our edit: RTX 20. NrHost.cpp (IsTuring, the code choice and "fits") and NrHostPlan.h (the .sm75.cubin ending) let the INT8
-engine run sm75 kernels on RTX 20. --take-host drops it: put it back after an update.
+Our edits: RTX 20. NrHost.cpp (IsTuring, the code choice and "fits") and NrHostPlan.h (the .sm75.cubin ending) let the INT8
+engine run sm75 kernels on RTX 20. NrHost.h / NrHost.cpp: Options::fixes, a folder whose kernel files win over his.
+--take-host drops these edits: put them back after an update.
 
 Where each file lives in that repository
   standalone/NrCapture/nvfp4/<name>   for every Nr*.cpp and Nr*.h below
