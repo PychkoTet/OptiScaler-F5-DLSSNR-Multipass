@@ -858,6 +858,19 @@ const char* SelectedModelFile()
     return "nvngx_dlssnr.dll";
 }
 
+// Which network's gains Superior Scaling uses per pass: the DLL's own rule (310.8 has the main network only), and the
+// passes an engine set runs as its Model B always take the small network's table, whatever the DLL's version (the
+// engine's Model B is the small network). One bit per pass.
+DlssNr::SuperiorScaling::GainRuntime SuperiorGainRuntime(const Config& cfg)
+{
+    unsigned engineB = 0;
+    if (DlssNr::Engine::EngineSetLatched())
+        for (unsigned pass = 0; pass < DlssNr::MaxPassCount && pass < 32u; ++pass)
+            if (const unsigned preset = PassPreset(cfg, pass); preset != 1u && DlssNr::Engine::PassOnEngine(preset))
+                engineB |= 1u << pass;
+    return { g_nr.superiorMainOnlyGains, engineB };
+}
+
 std::optional<std::filesystem::path> FindSelectedModel()
 {
     auto path = Util::FindFilePath(g_dllDir, SelectedModelFile());
@@ -868,15 +881,28 @@ std::optional<std::filesystem::path> FindSelectedModel()
 
 // Tells the engine router whether the model DLL has the small network (310.9.16 and newer: EngineRules::SmallModelIn
 // of its file version). The router needs it to know if Default and the legacy Preset 3, which the DLL runs as the small
-// network, may run on an engine set's Model B. Only asked while an engine set is latched; once the DLL file is found
-// the answer stays (it does not change in a session). A file that cannot be found or read leaves it "not known": those
-// passes stay on the DLL.
+// network, may run on an engine set's Model B. Only asked while the latched engine set has a Model B, and only for the
+// file the create uses (the forwarder's folder, then the game's): never another copy found by a search. Once a version
+// is read the answer stays (it does not change in a session). The check here looks at those two folders directly, and
+// after the first miss it stops: the create reads the version of the file it really uses (nrVersion) and gives it
+// to NoteModelDllVersionOf. A read that fails does not settle anything.
+bool g_modelDllKnown = false;
+
+void NoteModelDllVersionOf(const version_t& version)
+{
+    g_modelDllKnown = true;
+    DlssNr::Engine::SetModelDll(DlssNr::EngineRules::SmallModelIn(version.major, version.minor, version.patch));
+    LOG_INFO("DLSS-NR: the model DLL is version {}.{}.{}; {}", version.major, version.minor, version.patch,
+             DlssNr::Engine::Route().DllHasSmall() ? "it has the small network (Preset B and Default)"
+                                                   : "it is not known to have the small network");
+}
+
 void NoteModelDllVersion()
 {
-    static bool known = false;
+    static bool gaveUp = false;
     static std::chrono::steady_clock::time_point nextLook {};
 
-    if (known || !DlssNr::Engine::EngineSetLatched())
+    if (g_modelDllKnown || gaveUp || !DlssNr::Engine::LatchedHasModelB())
         return;
 
     const auto now = std::chrono::steady_clock::now();
@@ -885,18 +911,27 @@ void NoteModelDllVersion()
         return;
 
     nextLook = now + std::chrono::seconds(2);
-    const auto snippet = FindSelectedModel();
+    // The forwarder's folder is not known before EnsureForwarder: the DLL's own folder is the same place
+    const std::filesystem::path first = g_dllDir.empty() ? Util::DllPath().remove_filename() : g_dllDir;
+    const std::filesystem::path folders[] = { first, Util::ExePath().remove_filename() };
+    std::error_code ec;
 
-    if (!snippet.has_value())
-        return;
+    for (const auto& folder : folders)
+    {
+        const auto file = folder / SelectedModelFile();
 
-    version_t version {};
-    const bool read = Util::GetFileVersion(snippet->wstring(), &version);
-    known = true;
-    DlssNr::Engine::SetModelDll(read && DlssNr::EngineRules::SmallModelIn(version.major, version.minor, version.patch));
-    LOG_INFO("DLSS-NR: the model DLL is version {}.{}.{}; {}", version.major, version.minor, version.patch,
-             DlssNr::Engine::Route().DllHasSmall() ? "it has the small network (Preset B and Default)"
-                                                   : "it is not known to have the small network");
+        if (!std::filesystem::is_regular_file(file, ec))
+            continue;
+
+        version_t version {};
+
+        if (Util::GetFileVersion(file.wstring(), &version))
+            NoteModelDllVersionOf(version);
+
+        return; // found: a failed read is tried again at the next look
+    }
+
+    gaveUp = true;
 }
 
 // The router's three calls, in the forwarder's own shapes (g_nr.create / evaluate / release point at these)
@@ -914,6 +949,7 @@ void* __cdecl EngineRouteCreate(const wchar_t* snippet, const wchar_t* data, ID3
 {
     auto& route = DlssNr::Engine::Route();
     const bool couldRun = route.WouldRun();
+    const bool modelBFailedBefore = route.ModelBFailed();
     void* feature = route.Create(snippet, data, device, cmd, caps, w, h, preset, intensity, style, structure, tone,
                                  skin, autoMask, uiCorrection);
     if (couldRun && !route.WouldRun())
@@ -923,6 +959,16 @@ void* __cdecl EngineRouteCreate(const wchar_t* snippet, const wchar_t* data, ID3
         // The engine could not make its feature and the forwarder made a Base one in the same call: that one is already
         // the Base build, so the key it is recorded under is Base's (no second build), and whatever the engine left on
         // the device goes behind the fence
+        g_nr.keyAtSelect = BuiltWeightsKey(*Config::Instance());
+        ParkEngineDevices();
+    }
+    else if (!modelBFailedBefore && route.ModelBFailed())
+    {
+        // Only Model B could not start: the engine still runs Preset A, and the forwarder made this pass's feature on
+        // the DLL in the same call. The key it is recorded under already says "Model B failed", so nothing is built
+        // again (Try again changes it back, and Preset B is tried once more).
+        LOG_WARN("DLSS-NR: the {} engine could not make its Model B feature ({}); Preset B runs the DLL's own kernels",
+                 DlssNr::Engine::LatchedLabel(), route.ModelBReason());
         g_nr.keyAtSelect = BuiltWeightsKey(*Config::Instance());
         ParkEngineDevices();
     }
@@ -5120,7 +5166,12 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
 
         version_t nrVersion {};
         if (Util::GetFileVersion(snippet->wstring(), &nrVersion))
+        {
             g_nr.superiorMainOnlyGains = DlssNr::SuperiorScaling::MainOnlyRuntime(nrVersion.major, nrVersion.minor);
+            // The file the feature is created from decides: it settles the engine router's answer too
+            if (DlssNr::Engine::LatchedHasModelB())
+                NoteModelDllVersionOf(nrVersion);
+        }
         else
         {
             g_nr.superiorMainOnlyGains = false;
@@ -5304,6 +5355,14 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
             {
                 SetExtras(cfg, nullptr, nullptr, 0, 0, 0, 0);
                 SelectWeights(cfg);
+                // The same bounded wait as the first create (at most the one 3 s per change of weights, and none when
+                // the weights are already on the GPU): this pass's model must not load its new weights beside the old
+                // ones. A pass the engine does not run is never held.
+                if (DlssNr::Engine::Route().HoldCreate(device, (int) PassPreset(cfg, pass)))
+                {
+                    device->Release();
+                    return;
+                }
                 const auto tuning = TunedPass(cfg, pass);
                 native::DriverInitScope driverInit;
                 g_nr.passFeature[pass] = g_nr.create(
@@ -6544,9 +6603,9 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
     const auto superiorGainScales = superior ? DlssNr::SuperiorScaling::MakeFrequencyScales(
                                                    width, height, workWidth, workHeight, modelWidth, modelHeight)
                                              : DlssNr::SuperiorScaling::FrequencyScales { workScale, workScale };
-    const auto superiorSchedule = superior ? DlssNr::SuperiorScaling::Schedule(cfg, effectivePasses, superiorGainScales,
-                                                                               g_nr.superiorMainOnlyGains)
-                                           : DlssNr::InterPass::GainSchedule {};
+    const auto superiorSchedule =
+        superior ? DlssNr::SuperiorScaling::Schedule(cfg, effectivePasses, superiorGainScales, SuperiorGainRuntime(cfg))
+                 : DlssNr::InterPass::GainSchedule {};
     unsigned superiorCovered = 0, superiorCompleted = 0;
     bool superiorBoundaryFailed = false;
     uint32_t superiorMask = 0, superiorClampSlots[4] { UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
@@ -7578,7 +7637,7 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
             if (!residual)
                 residual = answer;
             const auto gains = DlssNr::SuperiorScaling::BlockGains(cfg, superiorCovered, superiorCompleted,
-                                                                   superiorGainScales, g_nr.superiorMainOnlyGains);
+                                                                   superiorGainScales, SuperiorGainRuntime(cfg));
             auto* low = residual && (gains.high != 1.0f || gains.low != 1.0f)
                             ? SuperiorRun::FinalLow(g, *this, cmdList, shapingProxy, residual, signedResidual)
                             : nullptr;
@@ -7743,7 +7802,9 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
         g_nr.reset = true;
         // A view that still holds an engine feature fails each frame until it is rebuilt: said once, then now and then
         static unsigned engineFailures = 0;
-        const std::string reason = DlssNr::Engine::Route().FailureReason();
+        // A Model B feature failing leaves Model A on the engine: the reason is the one of Model B then
+        const std::string reason = DlssNr::Engine::Route().FailedEarlier() ? DlssNr::Engine::Route().FailureReason()
+                                                                           : DlssNr::Engine::Route().ModelBReason();
         ++engineFailures;
         if (reason != g_engineEvalReasonLogged || engineFailures % 3600 == 0)
         {

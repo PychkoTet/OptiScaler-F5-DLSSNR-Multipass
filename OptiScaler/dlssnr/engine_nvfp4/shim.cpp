@@ -1,7 +1,8 @@
 // nr_engine_*.dll: the NVFP4, INT8 and FP8 Neural Rendering engines as one plugin source.
 //
-// A third party's host (wilsjo/, GPL-3.0, copied unmodified, see its SOURCE.txt) records one whole Model A pass (or,
-// from the INT8 plan of a set that has it, Model B) on the caller's command list through the driver's CUDA-on-D3D12
+// A third party's host (wilsjo/, GPL-3.0, copied with a few small edits of ours, see its SOURCE.txt) records one whole
+// Model A pass (or, on the INT8 engine from a plan and records of a set that has Model B, one Model B pass) on the
+// caller's command list through the driver's CUDA-on-D3D12
 // entry points, from 4-bit, INT8 or FP8 kernels and weights the player supplies. One build runs all three kinds.
 // Which kind this copy of the DLL runs is told once, before
 // anything else, by nr_engine_set_kind (no call = NVFP4, what the first packs did); it cannot change after the 4-bit
@@ -13,7 +14,8 @@
 //
 // Model B (the small network, Preset B): the INT8 engine can run it too, from a plan and records in their own folder
 // (nr_engine_configure_b). dlssnr_call_create says which model with its preset: 2 = Model B, anything else = Model A.
-// Both use the same kernels (the pack folder) and the same device objects; every feature is one host of one model.
+// Both use the same kernels (the pack folder) and the same device objects; every feature is one host of one model. A
+// plugin without nr_engine_configure_b is one that cannot run Model B (the caller then keeps Preset B on the DLL).
 //
 // What this file adds on top of the host:
 //   - the input mapping (sizes, motion units, styles) and the refusals the host would turn into a lost device,
@@ -37,9 +39,11 @@
 #include <cstdio>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 
@@ -123,6 +127,24 @@ void Log(const char* line)
         g_userLog(line);
     else
         fprintf(stderr, "%s\n", line);
+}
+
+// True when a records list (int8_set<n>.txt) has a "blendweight <hex>" line
+bool RecordsHaveBlendWeight(const fs::path& txt)
+{
+    std::ifstream in(txt);
+    std::string line;
+
+    while (std::getline(in, line))
+    {
+        std::istringstream words(line);
+        std::string key;
+
+        if (words >> key && key == "blendweight")
+            return true;
+    }
+
+    return false;
 }
 
 void SetStatus(const std::string& s) { g_status = std::string(Label()) + " engine: " + s; }
@@ -391,6 +413,11 @@ NR_ENGINE_API void* dlssnr_call_create(const wchar_t* snippetPath, const wchar_t
                 // The small network: its own plan and records, the same kernels and manifests as Model A's
                 options.plan = g_packB / L"modelB_i8.plan";
                 options.records = g_packB;
+                // Model B's history blend weight is its own (Model A's would blur it): a records list without the
+                // line is refused instead of run with the wrong value
+                if (!RecordsHaveBlendWeight(g_packB / (L"int8_set" + std::to_wstring(g_setB) + L".txt")))
+                    throw std::runtime_error("Model B's records list has no blendweight line (copy the nr_kernels "
+                                             "folder again)");
             }
         }
         else
@@ -410,6 +437,9 @@ NR_ENGINE_API void* dlssnr_call_create(const wchar_t* snippetPath, const wchar_t
         Feature* raw = feature.release();
         g_features.insert(raw);
         SetStatus(raw->host->Status());
+        Log((std::string(raw->modelB ? "Model B" : "Model A") + " feature made at " + std::to_string(width) + "x" +
+             std::to_string(height) + ", weights " + std::to_string(raw->set))
+                .c_str());
         return raw;
     }
     catch (const std::exception& e)

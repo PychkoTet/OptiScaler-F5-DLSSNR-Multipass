@@ -805,12 +805,13 @@ static void ModelWeightsCombo(Config* config, bool modelA, const char* cardHelp,
         ImGui::TextWrapped("%s", text);
         ImGui::PopStyleColor();
     };
-    if (!modelA && engineRunsB && !usesB)
+    // A pass the engine runs as Model B reads the set's own small weights, never this list: said with the latched set's
+    // name (a pass on the DLL beside it, such as Default on a DLL without the small network, still uses the list)
+    if (const std::string latchedSet = DlssNr::Engine::LatchedSetName(); !modelA && engineRunsB && !latchedSet.empty())
     {
-        warn(DlssNr::EngineRules::WeightsBLine(
-                 DlssNr::KernelSetRules::Effective(config->DlssNrKernelSet.value_or_default()))
-                 .c_str());
-        return;
+        warn(DlssNr::EngineRules::WeightsBLine(latchedSet).c_str());
+        if (!usesB)
+            return;
     }
     if (DlssNr::WeightsRules::NotUsedNow(true, modelA, usesA, usesB))
     {
@@ -1416,13 +1417,21 @@ static void RenderKernelsPage(Config* config, float menuResScale)
         {
             // Preset A always runs on the engine, Preset B when the set has its Model B ready; every other pass keeps
             // the DLL's own kernels, said per pass
-            const bool modelBReady = in.engine.modelBReady;
+            // A set that has Model B is taken to run it until a fault is known: while its files are being checked, or
+            // when the set is chosen but not latched, no line says Preset B runs on the DLL (EngineRules::ModelBShown)
+            const bool modelBShown =
+                DlssNr::EngineRules::ModelBShown(manifest.valid && manifest.hasModelB, in.engine.ModelBRefused());
             const bool dllSmall = DlssNr::Engine::Route().DllHasSmall();
-            for (const auto& text : DlssNr::EngineRules::PassLines(passPresets, modelBReady, dllSmall))
+            for (const auto& text : DlssNr::EngineRules::PassLines(passPresets, modelBShown, dllSmall))
                 line(amber, text);
             if (!in.engine.modelBFile.empty())
                 line(amber, DlssNr::EngineRules::ModelBLine(in.engine.modelBFile));
-            ImGui::TextDisabled("%s", DlssNr::EngineRules::PresetsLine(modelBReady, dllSmall).c_str());
+            else if (in.engine.modelBOld)
+                line(amber, DlssNr::EngineRules::ModelBOldLine(in.engine.dllName));
+            else if (!in.engine.modelBFailed.empty())
+                line(amber, DlssNr::EngineRules::ModelBFailedLine(
+                                DlssNr::EngineRules::ReasonText(in.engine.modelBFailed, in.engine.kind)));
+            ImGui::TextDisabled("%s", DlssNr::EngineRules::PresetsLine(modelBShown, dllSmall).c_str());
 
             // The weights this set offers (names from its manifest), kept in the same Preset A weights setting
             auto& option = config->DlssNrWeightsSetA;
@@ -4584,12 +4593,11 @@ static void RenderOptionsPage(Config* config, float menuResScale, const NrCommon
             HelpMarker("Reuses the model's slowest-changing stage every other frame, for the plain FP16 kernels (used "
                        "by some modified DLSS-NR DLLs). On by default.");
         }
-        ImGui::TextDisabled(
-            "Kernel set in use: %s",
-            engineRuns ? (std::string(DlssNr::EngineRules::KindLabel(engineKind)) +
-                          (DlssNr::Engine::Route().ModelBReady() ? " engine (Preset A and B)" : " engine (Preset A)"))
-                             .c_str()
-                       : kernelSet);
+        ImGui::TextDisabled("Kernel set in use: %s", engineRuns
+                                                         ? (std::string(DlssNr::EngineRules::KindLabel(engineKind)) +
+                                                            " engine (" + EnginePresetWords() + ")")
+                                                               .c_str()
+                                                         : kernelSet);
         if (precisionChoice > 0 && DlssNr::IsRunningVk())
         {
             // The hybrid rewrites the model's kernels through NvAPI's D3D12 entry points; on Vulkan the model runs
@@ -6214,7 +6222,8 @@ static void RenderPassesPage(Config* config, float menuResScale)
         "half "
         "the cost, softer; only in 310.9 DLLs). Default: the DLL decides, which is the small model on 310.9 DLLs. "
         "310.8 "
-        "DLLs have only the main model, so the preset changes nothing there. Passes 4 and up use Pass 1's preset.";
+        "DLLs have only the main model, so the preset changes nothing there. Passes 4 and up use Pass 1's preset. An "
+        "engine set on the Kernels page runs Preset A, and Preset B too when the set has Model B.";
 
     // How many passes, how much each passes on and the limit, above the passes they add (the pass presets on Status &
     // Presets set the same count). This page's item width (pushed above) keeps the slider at its width.
@@ -6409,8 +6418,10 @@ static void RenderPassesPage(Config* config, float menuResScale)
         // else as the plain "Mask in use" line
         if (EngineRunsPass(config, 0))
             TextWrappedColoured(ImVec4(1.0f, 0.75f, 0.3f, 1.0f),
-                                "Model mask unavailable: the %s engine set runs %s (colour test is used)",
-                                DlssNr::Engine::LatchedLabel(), EnginePresetWords());
+                                "Model mask unavailable: pass 1 uses %s, which the %s engine set runs (colour test is "
+                                "used). Another kernel set brings it back",
+                                DlssNr::EngineRules::PresetName(DlssNr::Profiles::PassPreset(*config, 0)).c_str(),
+                                DlssNr::Engine::LatchedLabel());
         else if (source == (int) DlssNrSkinMask::kModel && seen && !inUse)
             TextWrappedColoured(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "Model mask unavailable: %s",
                                 vulkanApi ? "Direct3D 12 only" : DlssNrSkinMask::WhyText(why, SkinReaderNow(config)));
@@ -6462,11 +6473,15 @@ static void RenderPassesPage(Config* config, float menuResScale)
         const bool unavailable = vulkanApi || !tapOn || engineOn;
         ImGui::TextUnformatted("Skin and the rest get their own values.");
         if (engineOn)
-            TextWrappedColoured(kWarnAmber,
-                                enginePickOther ? "Off: the %s engine set runs a pass chosen in Apply on. Pick a pass "
-                                                  "the DLL runs (not %s)."
-                                                : "Not available while the %s engine set runs pass 1 (%s).",
-                                DlssNr::Engine::LatchedLabel(), EnginePresetWords());
+            TextWrappedColoured(
+                kWarnAmber,
+                enginePickOther ? "Off: the %s engine set runs the pass chosen in Apply on. Pick a pass "
+                                  "it does not run, or use another kernel set."
+                                : "Not available: pass 1 uses %s, which the %s engine set runs. Another "
+                                  "kernel set brings it back.",
+                enginePickOther ? DlssNr::Engine::LatchedLabel()
+                                : DlssNr::EngineRules::PresetName(DlssNr::Profiles::PassPreset(*config, 0)).c_str(),
+                DlssNr::Engine::LatchedLabel());
         else if (vulkanApi)
             ImGui::TextColored(kWarnAmber, "Direct3D 12 only: not available on this API");
         else if (!tapOn)
