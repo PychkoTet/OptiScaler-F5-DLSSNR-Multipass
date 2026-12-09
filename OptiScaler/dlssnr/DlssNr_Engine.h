@@ -271,7 +271,6 @@ inline void Verify(State* s, Job job)
     s->dllReason = dllReason;
     s->verified = damaged.empty() && !dllFailed;
     s->modelBOk = s->verified && modelBOk;
-    s->checking = false;
     if (s->verified)
     {
         Route().SetPlugin(plugin);
@@ -293,6 +292,8 @@ inline void Verify(State* s, Job job)
             LOG_ERROR("{} engine: {} does not match the manifest; Base runs", label, damaged);
         Route().SetState(true, false, job.packDir);
     }
+    // Last: the check is over when the router has been told what it found
+    s->checking = false;
 }
 
 // The adapter's name, for the generation check (before the first latch)
@@ -451,7 +452,8 @@ inline bool NeedsRetry()
 {
     State& s = S();
     std::lock_guard<std::mutex> lock(s.mutex);
-    return !s.name.empty() && (!s.filesRefusal.empty() || !s.damaged.empty() || !s.damagedB.empty() || s.dllFailed);
+    return !s.name.empty() && (!s.filesRefusal.empty() || !s.damaged.empty() || !s.damagedB.empty() || s.dllFailed ||
+                               Route().ModelBFailed());
 }
 
 // The files of the latched engine set are being checked (a worker thread reads them, then loads the plugin). The render
@@ -467,6 +469,17 @@ inline int CheckedWeightsNumber()
     std::lock_guard<std::mutex> lock(s.mutex);
     return s.weightsNumber < 0 ? 0 : s.weightsNumber;
 }
+
+// The menu thread asks for a Try again; the render thread's next look at the latched set acts on it (TakeRetryRequest).
+// Retry itself stops the check worker and writes the router's state, which does not belong on the menu thread while a
+// frame may be using the engine.
+inline std::atomic<bool>& RetryRequested()
+{
+    static std::atomic<bool> wanted { false };
+    return wanted;
+}
+inline void RequestRetry() { RetryRequested().store(true); }
+inline bool TakeRetryRequest() { return RetryRequested().exchange(false); }
 
 // The player asked to try again after a refusal: forget the failure and check again
 inline void Retry()
@@ -679,7 +692,8 @@ inline EngineRules::EngineInput Input()
     in.modelBReady = s.modelBOk && Route().ModelBReady();
     in.modelBFile = s.damagedB;
     in.modelBOld = s.modelBOld;
-    in.modelBFailed = Route().ModelBFailed() ? Route().ModelBReason() : std::string();
+    in.modelBDidFail = Route().ModelBFailed();
+    in.modelBFailed = in.modelBDidFail ? Route().ModelBReason() : std::string();
     in.createReason = Route().FailureReason();
     in.failedEarlier = Route().FailedEarlier();
     in.engineRunning = EngineRunning();

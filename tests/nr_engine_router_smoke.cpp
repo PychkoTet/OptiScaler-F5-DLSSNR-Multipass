@@ -794,6 +794,13 @@ int main()
         r.SetModelB(true, L"C:/set/modelB", 4); // another Model B weights number: B waits, A does not
         CHECK(r.HoldCreate(dev, 2, t0 + seconds(10)) && !r.HoldCreate(dev, 1, t0 + seconds(10)));
         CHECK(!r.HoldCreate(dev, 0, t0 + seconds(10))); // a pass on the DLL never waits
+        // An extra pass behind a live engine pass 1 never waits (the old weights cannot leave while pass 1 lives); behind
+        // a pass 1 on the DLL it waits as before
+        {
+            int notOurs = 0;
+            CHECK(!r.HoldCreateExtraPass(a, dev, 2, t0 + seconds(10)));
+            CHECK(r.HoldCreateExtraPass(&notOurs, dev, 2, t0 + seconds(10)));
+        }
         // Several passes at once (pass 1 on Preset B, pass 2 on Preset A with changed Model A weights): the wait is for
         // any of them, one clock, and never longer than the one limit
         r.SetModelB(true, L"C:/set/modelB", 3);

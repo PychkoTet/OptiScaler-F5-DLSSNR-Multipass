@@ -39,19 +39,24 @@ static int failures = 0;
 // the state while the worker is still running.
 static bool g_stubHasB = true;
 static std::atomic<bool> g_holdLoader { false };
+static bool g_stubCreateOk = false;      // StubCreate hands back a feature
+static bool g_stubConfigureBFails = false; // the Model B configure says no
+static bool g_stubEvalFails = false;
+static int g_stubFeature = 0;
 static void* __cdecl StubCreate(const wchar_t*, const wchar_t*, ID3D12Device*, ID3D12GraphicsCommandList*, void*,
                                 unsigned, unsigned, int, float, int, float, float, float, int, int)
 {
-    return nullptr;
+    return g_stubCreateOk ? (void*) &g_stubFeature : nullptr;
 }
 static int __cdecl StubEval(ID3D12GraphicsCommandList*, void*, void*, ID3D12Resource*, ID3D12Resource*, ID3D12Resource*,
                             ID3D12Resource*, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned,
                             unsigned, unsigned, unsigned, int, int, float, int, float, float, float, int, float, float)
 {
-    return 1;
+    return g_stubEvalFails ? 0 : 1;
 }
 static void __cdecl StubRelease(void*) {}
 static int StubConfigure(const wchar_t*, int) { return 1; }
+static int StubConfigureB(const wchar_t*, int) { return g_stubConfigureBFails ? 0 : 1; }
 static void StubSetReuse(int) {}
 static void StubReleaseDevice(ID3D12Device*) {}
 static bool StubLoader(const fs::path&, EngineRouter::Plugin& plugin, std::string&)
@@ -62,7 +67,7 @@ static bool StubLoader(const fs::path&, EngineRouter::Plugin& plugin, std::strin
     plugin.evaluate = StubEval;
     plugin.release = StubRelease;
     plugin.configure = StubConfigure;
-    plugin.configureB = g_stubHasB ? StubConfigure : nullptr;
+    plugin.configureB = g_stubHasB ? StubConfigureB : nullptr;
     plugin.setReuse = StubSetReuse;
     plugin.releaseDevice = StubReleaseDevice;
     plugin.id = 77;
@@ -235,6 +240,33 @@ int main()
         CHECK(Engine::KeyPart() == "|e=1bs" && Engine::Route().PassRunsOnEngine(0));
         Engine::SetModelDll(false);
         CHECK(Engine::KeyPart() == "|e=1b");
+        // A Model B create that really fails (the plugin refuses its folder): its own key, Model A keeps running; Try again
+        // puts the key back
+        {
+            g_stubCreateOk = true;
+            g_stubConfigureBFails = true;
+            void* none = Engine::Route().Create(L"s", L"d", nullptr, nullptr, nullptr, 64, 64, 2, 1.f, 0, 1.f, 0.f, -1.f,
+                                                1, 1);
+            g_stubConfigureBFails = false;
+            CHECK(none == nullptr && Engine::Route().ModelBFailed() && !Engine::Route().FailedEarlier());
+            CHECK(Engine::KeyPart() == "|e=1bf" && Engine::Input().modelBDidFail && Engine::NeedsRetry());
+            Engine::Route().Retry();
+            CHECK(Engine::KeyPart() == "|e=1b" && !Engine::Input().modelBDidFail);
+            // ... and one that fails at evaluate
+            void* feature = Engine::Route().Create(L"s", L"d", nullptr, nullptr, nullptr, 64, 64, 2, 1.f, 0, 1.f, 0.f,
+                                                   -1.f, 1, 1);
+            CHECK(feature != nullptr && Engine::Route().Owns(feature) && Engine::KeyPart() == "|e=1b");
+            g_stubEvalFails = true;
+            CHECK(Engine::Route().Evaluate(nullptr, feature, nullptr, nullptr, nullptr, nullptr, nullptr, 64, 64, 64, 64,
+                                           64, 64, 0, 0, 0, 0, 0, 0, 1.f, 0, 1.f, 0.f, -1.f, 1, 1.f, 1.f) == 0);
+            g_stubEvalFails = false;
+            CHECK(Engine::Route().ModelBFailed() && !Engine::Route().FailedEarlier() &&
+                  Engine::KeyPart() == "|e=1bf" && Engine::NeedsRetry());
+            Engine::Route().Release(feature);
+            Engine::Route().Retry();
+            g_stubCreateOk = false;
+            CHECK(Engine::KeyPart() == "|e=1b");
+        }
         // a Model B create that failed: its own key (and back with Try again)
         Engine::Route().NoteFailure("x"); // the whole engine failed: Base
         CHECK(Engine::KeyPart() == "|e=0");

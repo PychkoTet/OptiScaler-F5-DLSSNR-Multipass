@@ -971,8 +971,10 @@ void* __cdecl EngineRouteCreate(const wchar_t* snippet, const wchar_t* data, ID3
     else if (!modelBFailedBefore && route.ModelBFailed())
     {
         // Only Model B could not start: the engine still runs Preset A, and the forwarder made this pass's feature on
-        // the DLL in the same call. The key it is recorded under already says "Model B failed", so nothing is built
-        // again (Try again changes it back, and Preset B is tried once more).
+        // the DLL in the same call. The key (BuiltWeightsKey) is made from the router's state, so it says "Model B
+        // failed" from here on. For pass 1 nothing is built again; the primary create is the one that records it
+        // (builtWeightsSet), so a Model B create that fails on pass 2 or later parks and rebuilds the Model A pass once
+        // when the key is next compared. Try again changes the key back, and Preset B is tried once more.
         LOG_WARN("DLSS-NR: the {} engine could not make its Model B feature ({}); Preset B runs the DLL's own kernels",
                  DlssNr::Engine::LatchedLabel(), route.ModelBReason());
         g_nr.keyAtSelect = BuiltWeightsKey(*Config::Instance());
@@ -3302,7 +3304,7 @@ void LatchKernelSet(const Config& cfg)
     // been put there since)
     DlssNr::Engine::OnLatch(DlssNr::KernelSet::Latched(cfg.DlssNrKernelSet.value_or_default()),
                             DlssNr::KernelSet::Root(), cfg.DlssNrWeightsSetA.value_or_default(),
-                            latch.switched && DlssNr::Engine::NeedsRetry());
+                            (latch.switched && DlssNr::Engine::NeedsRetry()) || DlssNr::Engine::TakeRetryRequest());
 }
 
 // Several views found. The single view's model is kept: the game may switch back (an outside camera).
@@ -5272,6 +5274,7 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
                     LOG_INFO("DLSS-NR: waiting for the earlier {} weights to leave the GPU before the new ones load",
                              DlssNr::Engine::LatchedLabel());
                 holdLogged = true;
+                g_nr.reset = true;
                 device->Release();
                 return;
             }
@@ -5431,8 +5434,9 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
                 // The same bounded wait as the first create (at most the one 3 s per change of weights, and none when
                 // the weights are already on the GPU): this pass's model must not load its new weights beside the old
                 // ones. A pass the engine does not run is never held.
-                if (DlssNr::Engine::Route().HoldCreate(device, (int) PassPreset(cfg, pass)))
+                if (DlssNr::Engine::Route().HoldCreateExtraPass(g_nr.feature, device, (int) PassPreset(cfg, pass)))
                 {
+                    g_nr.reset = true; // the frames without this pass leave the model's history behind
                     device->Release();
                     return;
                 }
@@ -7040,9 +7044,9 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
             {
                 // The packed motion (spatial) is a rectangle from 0,0 of its texture, which may be allocated bigger
                 engineMotionTried = true;
-                engineMotionIn = EngineMotionFor(device, cmdList, spatial ? modelMotion : evalMotion,
-                                                 spatial ? 0u : evalMotionBaseX, spatial ? 0u : evalMotionBaseY,
-                                                 evalMotionW, evalMotionH, engineMotionFits);
+                engineMotionIn =
+                    EngineMotionFor(device, cmdList, spatial ? modelMotion : evalMotion, spatial ? 0u : evalMotionBaseX,
+                                    spatial ? 0u : evalMotionBaseY, evalMotionW, evalMotionH, engineMotionFits);
             }
             // The router counts an evaluation that fails on motion it could not be given against the whole engine
             hints.motionFits = engineMotionFits;

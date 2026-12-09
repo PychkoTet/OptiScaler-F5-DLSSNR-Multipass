@@ -179,6 +179,7 @@ class Router
     {
         std::lock_guard<std::mutex> lock(_m);
         _dllSmall = has;
+        _dllKnown = true;
     }
     void SetWeights(int number)
     {
@@ -248,6 +249,12 @@ class Router
     {
         std::lock_guard<std::mutex> lock(_m);
         return _reasonB;
+    }
+    // The render path has read the model DLL's version (SetDllSmall was told): until then Default is not known
+    bool DllKnown()
+    {
+        std::lock_guard<std::mutex> lock(_m);
+        return _dllKnown;
     }
     bool DllHasSmall()
     {
@@ -521,6 +528,21 @@ class Router
     {
         return HoldCreateAny(device, { preset }, now, limit);
     }
+    // The wait of an extra pass (2 and up). Pass 1 is a live feature of the engine: the old weights of the device stay
+    // on the GPU for as long as it lives, so waiting for them to go could only run into the limit (3 s without Neural
+    // Rendering). No wait then; the new weights load beside the old ones.
+    bool HoldCreateExtraPass(void* pass1Feature, ID3D12Device* device, int preset,
+                             std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now(),
+                             std::chrono::milliseconds limit = kHoldLimit)
+    {
+        if (Owns(pass1Feature))
+        {
+            std::lock_guard<std::mutex> lock(_m);
+            _holding = false;
+            return false;
+        }
+        return HoldCreate(device, preset, now, limit);
+    }
     // The same for the presets of several passes at once: the create waits when ANY of them would. One call keeps the
     // wait's clock (separate calls per pass would restart it every time one of them was not waiting).
     bool HoldCreateAny(ID3D12Device* device, const std::vector<int>& presets,
@@ -756,6 +778,7 @@ class Router
     bool _modelB = false;       // Model B's files are checked (SetModelB)
     bool _modelBFailed = false; // a Model B create or evaluate failed (until Retry)
     std::string _reasonB;       // ... and why
+    bool _dllKnown = false;     // SetDllSmall was called
     bool _dllSmall = false;     // the model DLL has the small network
     std::wstring _packDirB;     // Model B's folder
     int _weightsB = 0;          // Model B's weights number
