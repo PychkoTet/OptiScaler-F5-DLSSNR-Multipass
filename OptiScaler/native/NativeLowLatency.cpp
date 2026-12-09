@@ -576,13 +576,10 @@ void PresentEnd(Api api, IUnknown* device, PresentSource source, bool movesOn)
     if (!g_sentRefused)
     {
         const bool xellVsync = capInputs.method == Method::XellWithXefg && !XellKeepsCap(capInputs.xefgVsync);
-        const bool xellShort = capInputs.method == Method::XellWithXefg && capInputs.xellCountShort;
         auto text = std::format("{} in {}{}, Boost {}", CapText(capInputs.capFps),
                                 cap.owner == CapOwner::Limiter ? "OptiScaler's limiter" : PathText(api),
                                 cap.owner == CapOwner::Limiter && xellVsync && capInputs.capFps > 0.0f
                                     ? " (XeLL goes by the refresh rate with V-Sync)"
-                                : cap.owner == CapOwner::Limiter && xellShort && capInputs.capFps > 0.0f
-                                    ? " (XeLL takes fewer generated frames than are shown)"
                                     : "",
                                 call.boost ? "on" : "off");
 

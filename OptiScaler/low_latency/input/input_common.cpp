@@ -1646,14 +1646,14 @@ void InputCommon::update()
         in.xellHoldsCap = native::xefgreflex::XellHoldsCap(
             native::xefgreflex::XellSleepsOff(forceDisabled, blocked, game_turned_low_latency_off(),
                                               side != lloutput::XefgLatency::XeLL),
-            intelGpu, native::lowlatency::XefgGenerating(), state.fgPresentVsync.load(std::memory_order_relaxed),
-            native::lowlatency::XellCountShort());
+            intelGpu, native::lowlatency::XefgGenerating(), state.fgPresentVsync.load(std::memory_order_relaxed));
         in.fsrFgOutput = state.activeFgOutput == FGOutput::FSRFG;
         in.fgActive = state.CurrentFG() != nullptr && state.CurrentFG()->IsGenerating();
         in.blocked = blocked;
         in.xefgShownPerRendered = native::lowlatency::XefgShownPerRendered();
         in.vkF5Low = state.activeFgOutput == FGOutput::F5Low && state.currentVkFG != nullptr;
         in.xellCountsShown = native::lowlatency::XellCountsShown();
+        in.xellCountShort = native::lowlatency::XellCountShort();
         in.driverMultipliesCap = native::lowlatency::DriverMultipliesReflexCap();
         in.dlssgFramesToGenerate = ReflexHooks::dlssgFrameCountToGenerate();
         in.driverReflexVk = activeOutput == LowLatencyMode::Reflex && output_api == API::Vulkan;

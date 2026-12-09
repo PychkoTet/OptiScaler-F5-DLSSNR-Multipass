@@ -116,17 +116,15 @@ inline SleepMode DriverSleepModeInSplit(const SleepMode& game, uint32_t capInter
 // Whether XeFG's XeLL keeps the frame cap the game's Reflex hands it: while it is not idle (NativeLowLatencyRule.h
 // XellIdle: on NVIDIA and AMD it does nothing while XeFG generates no frames), not turned off (`forceDisabled`:
 // fakenvapi's Force Disable, Input Off, the split, or the game turned its own Reflex off, GameTurnedLowLatencyOff) and
-// frame generation presents without V-Sync and XeLL counts every shown frame (XellKeepsCap). OptiScaler's limiter
-// keeps it otherwise.
-inline bool XellHoldsCap(bool forceDisabled, bool intelGpu, bool xefgGenerating, bool xefgVsync,
-                         bool xellCountShort = false)
+// frame generation presents without V-Sync (XellKeepsCap). OptiScaler's limiter keeps it otherwise.
+inline bool XellHoldsCap(bool forceDisabled, bool intelGpu, bool xefgGenerating, bool xefgVsync)
 {
     // (forceDisabled: any reason XeLL's sleeps do not run, XellSleepsOff)
     lowlatency::CapInputs in;
     in.method = lowlatency::Method::XellWithXefg;
     in.intelGpu = intelGpu;
     in.xefgGenerating = xefgGenerating;
-    return !forceDisabled && !lowlatency::XellIdle(in) && lowlatency::XellKeepsCap(xefgVsync, xellCountShort);
+    return !forceDisabled && !lowlatency::XellIdle(in) && lowlatency::XellKeepsCap(xefgVsync);
 }
 
 // Why XeFG's XeLL does not sleep, so cannot keep the cap (XellHoldsCap's first argument): Force Disable, Input Off,
