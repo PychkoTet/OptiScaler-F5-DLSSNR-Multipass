@@ -1233,8 +1233,10 @@ static int ModeMapped(Gpu& g, const wchar_t* pack, int set, UINT w, UINT h, int 
     return (!fails && !bad && db > 30.0) ? 0 : 1;
 }
 
-// crop: the same motion in a full texture and in a rectangle of a bigger one (copied out with
-// DlssNr::CopyMotionRegion, the commands the pipeline records): the engine's picture must be bit-identical
+// crop: the same motion in a full texture, in a rectangle of a bigger one, and in a rectangle from 0,0 of a bigger one
+// (the packed motion of Compress screen edges), each copied out with DlssNr::CopyMotionRegion, the commands the
+// pipeline records: the engine's picture must be bit-identical. (The conversion of other formats to RG32F is a shader
+// of the host's own, not run here.)
 static int ModeCrop(Gpu& g, const wchar_t* pack, int set, UINT w, UINT h, int frames)
 {
     using namespace DlssNr::EngineRouter;
@@ -1247,22 +1249,28 @@ static int ModeCrop(Gpu& g, const wchar_t* pack, int set, UINT w, UINT h, int fr
         rg[0] = ToHalf(3.f * std::sin(x * 0.013f) + 1.5f);
         rg[1] = ToHalf(2.f * std::cos(y * 0.011f) - 0.5f);
     };
-    std::vector<uint8_t> full((size_t) w * h * 4), big((size_t) bw * bh * 4);
+    std::vector<uint8_t> full((size_t) w * h * 4);
     for (UINT y = 0; y < h; ++y)
         for (UINT x = 0; x < w; ++x)
             motionAt(x, y, (uint16_t*) &full[((size_t) y * w + x) * 4]);
-    for (UINT y = 0; y < bh; ++y)
-        for (UINT x = 0; x < bw; ++x)
-        {
-            uint16_t* rg = (uint16_t*) &big[((size_t) y * bw + x) * 4];
-            if (x >= bx && x < bx + w && y >= by && y < by + h)
-                motionAt(x - bx, y - by, rg);
-            else
+    auto bigAt = [&](UINT ox, UINT oy)
+    {
+        std::vector<uint8_t> big((size_t) bw * bh * 4);
+        for (UINT y = 0; y < bh; ++y)
+            for (UINT x = 0; x < bw; ++x)
             {
-                rg[0] = ToHalf(40.f); // outside the rectangle: a value that would ruin the picture if it leaked in
-                rg[1] = ToHalf(-40.f);
+                uint16_t* rg = (uint16_t*) &big[((size_t) y * bw + x) * 4];
+                if (x >= ox && x < ox + w && y >= oy && y < oy + h)
+                    motionAt(x - ox, y - oy, rg);
+                else
+                {
+                    rg[0] = ToHalf(40.f); // outside the rectangle: a value that would ruin the picture if it leaked in
+                    rg[1] = ToHalf(-40.f);
+                }
             }
-        }
+        return big;
+    };
+    const auto big = bigAt(bx, by), packedBig = bigAt(0, 0);
     Router router;
     SetupRouter(router, set);
     router.SetState(true, true, pack);
@@ -1274,6 +1282,9 @@ static int ModeCrop(Gpu& g, const wchar_t* pack, int set, UINT w, UINT h, int fr
     Upload(g, fullTex.Get(), full, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     auto bigTex = Tex(g, bw, bh, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
     Upload(g, bigTex.Get(), big, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    auto packedTex = Tex(g, bw, bh, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    Upload(g, packedTex.Get(), packedBig, D3D12_RESOURCE_STATE_COPY_DEST,
+           D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     auto cropped = Tex(g, w, h, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     {
@@ -1289,7 +1300,7 @@ static int ModeCrop(Gpu& g, const wchar_t* pack, int set, UINT w, UINT h, int fr
         g.q->ExecuteCommandLists(1, c);
         g.WaitFor(g.Signal());
     }
-    auto run = [&](bool useCrop) -> std::vector<uint8_t>
+    auto run = [&](int source) -> std::vector<uint8_t> // 0 full, 1 rectangle at bx,by, 2 packed from 0,0
     {
         auto output = Tex(g, w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                           D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -1310,9 +1321,10 @@ static int ModeCrop(Gpu& g, const wchar_t* pack, int set, UINT w, UINT h, int fr
             CHECK(
                 g.dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, fr.a.Get(), nullptr, IID_PPV_ARGS(&fr.l)));
             ID3D12Resource* m = fullTex.Get();
-            if (useCrop)
+            if (source != 0)
             {
-                DlssNr::CopyMotionRegion(fr.l.Get(), bigTex.Get(), cropped.Get(), bx, by, w, h);
+                DlssNr::CopyMotionRegion(fr.l.Get(), source == 1 ? bigTex.Get() : packedTex.Get(), cropped.Get(),
+                                         source == 1 ? bx : 0, source == 1 ? by : 0, w, h);
                 m = cropped.Get();
             }
             router.SetHints({ 2, f, false });
@@ -1333,14 +1345,15 @@ static int ModeCrop(Gpu& g, const wchar_t* pack, int set, UINT w, UINT h, int fr
             Eng::releaseDevice(owned.device);
         return out;
     };
-    const auto a = run(false), b = run(true), c2 = run(false);
+    const auto a = run(0), b = run(1), p = run(2), c2 = run(0);
     const UINT64 bad = g.Errors(true);
     const bool deterministic = !a.empty() && Fnv(a) == Fnv(c2);
-    const bool same = !a.empty() && Fnv(a) == Fnv(b);
-    printf("full texture %016llx | crop of %ux%u at %u,%u %016llx | full again %016llx\n", (unsigned long long) Fnv(a),
-           bw, bh, bx, by, (unsigned long long) Fnv(b), (unsigned long long) Fnv(c2));
-    printf("RESULT crop: crop %s the full texture; full runs are %s; debug-layer errors %llu => %s\n",
-           same ? "equals" : "DIFFERS from", deterministic ? "repeatable" : "NOT repeatable", bad,
+    const bool same = !a.empty() && Fnv(a) == Fnv(b) && Fnv(a) == Fnv(p);
+    printf("full texture %016llx | crop of %ux%u at %u,%u %016llx | packed from 0,0 %016llx | full again %016llx\n",
+           (unsigned long long) Fnv(a), bw, bh, bx, by, (unsigned long long) Fnv(b), (unsigned long long) Fnv(p),
+           (unsigned long long) Fnv(c2));
+    printf("RESULT crop: crop and packed %s the full texture; full runs are %s; debug-layer errors %llu => %s\n",
+           same ? "equal" : "DIFFER from", deterministic ? "repeatable" : "NOT repeatable", bad,
            (same && deterministic && !bad) ? "PASS" : "FAIL");
     return (same && deterministic && !bad) ? 0 : 1;
 }

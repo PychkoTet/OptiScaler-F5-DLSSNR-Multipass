@@ -197,6 +197,7 @@ bool SupportedFormat(DXGI_FORMAT f)
     return f == DXGI_FORMAT_R16G16B16A16_FLOAT || f == DXGI_FORMAT_R8G8B8A8_UNORM || f == DXGI_FORMAT_R10G10B10A2_UNORM;
 }
 
+// The same list as DlssNr_EngineMotion.h EngineReads (the host makes motion fit this)
 bool SupportedMotionFormat(DXGI_FORMAT f)
 {
     return f == DXGI_FORMAT_R16G16_FLOAT || f == DXGI_FORMAT_R32G32_FLOAT || f == DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -461,8 +462,9 @@ NR_ENGINE_API void* dlssnr_call_create(const wchar_t* snippetPath, const wchar_t
 //
 // Motion: the host reads the whole motion texture and divides the scale by the picture's width, so a motion texture
 // whose subrect is the whole texture works with mvScale * picture / motion size (checked against the NVIDIA runtime,
-// tests in the plugin's bench). A subrect that is not the whole texture cannot be cropped without a copy: the host
-// crops it first, and a motion that still does not fit is an error the host reads (no silent frame without history).
+// tests in the plugin's bench). A subrect that is not the whole texture, or a format the engine does not read, cannot
+// be used without a copy: the host makes one first (DlssNr_EngineMotion.h), and a motion that still does not fit is an
+// error the host reads (no silent frame without history).
 NR_ENGINE_API int dlssnr_call_evaluate_v2(ID3D12GraphicsCommandList* cmd, void* featureHandle, void* capabilityParams,
                                           ID3D12Resource* color, ID3D12Resource* depth, ID3D12Resource* motion,
                                           ID3D12Resource* output, unsigned int width, unsigned int height,
@@ -528,9 +530,19 @@ NR_ENGINE_API int dlssnr_call_evaluate_v2(ID3D12GraphicsCommandList* cmd, void* 
         // The host crops a sub-rectangle into its own texture before it gets here: one that still does not fill its
         // texture (or has a format the engine cannot read) is said, not quietly turned into a frame without history
         if (motion && !usableMotion)
+        {
+            // The host makes a texture of its own first (DlssNr_EngineMotion.h), so this is a case it could not handle:
+            // the numbers say which
+            const D3D12_RESOURCE_DESC md = motion->GetDesc();
+            char numbers[160];
+            snprintf(numbers, sizeof numbers, "texture %llux%u format %d, rectangle %ux%u at %u,%u",
+                     (unsigned long long) md.Width, (unsigned) md.Height, (int) md.Format, motionWidth, motionHeight,
+                     motionBaseX, motionBaseY);
             throw std::runtime_error(
-                "the motion vectors do not fill their texture or are in an unsupported format (the host crops a "
-                "sub-rectangle first; the engine takes RG16F or RG32F)");
+                std::string("the motion vectors do not fill their texture or are in an unsupported format (the host "
+                            "makes a texture of its own first; the engine takes RG16F, RG32F or RGBA16F): ") +
+                numbers);
+        }
 
         NrHost::Settings s;
         s.style = (unsigned) std::clamp(style, 0, 2);
