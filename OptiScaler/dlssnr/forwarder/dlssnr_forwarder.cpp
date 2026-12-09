@@ -106,8 +106,8 @@ const KernelWeights* g_kernel = nullptr; // set while a kernel set is applied
 int g_kernelServed[2] = { 0, 0 }; // per model under the applied set: 0 not read, 1 the set's own weights, 2 a chosen
                                   // weights set, 3 own because the chosen set has no usable file
 bool g_kernelChosen = false;      // the host chose a kernel set
-bool g_hostKernels = false; // the chosen set runs the model DLL's own kernels (host_kernels): its weights are Base's
-bool g_createWindow = false;      // a create with a kernel set chosen is running (applied or not)
+bool g_hostKernels = false;  // the chosen set runs the model DLL's own kernels (host_kernels): its weights are Base's
+bool g_createWindow = false; // a create with a kernel set chosen is running (applied or not)
 std::unordered_map<HRSRC, DWORD> g_servedSize; // the model's resource handle -> size of our copy
 std::unordered_set<HMODULE> g_sizeofHooked;
 std::unordered_set<HMODULE> g_sizeofTried; // a failed patch is logged once
@@ -815,7 +815,7 @@ struct Set
     unsigned char* addr[kModules] {}; // where each container is: in `region`, or in the parent set's own
     size_t size[kModules] {};
     bool hostKernels = false; // host_kernels: the containers are the model DLL's own, there are no weights of its own
-    std::vector<int> sms;                                         // GPU architectures every module has code for
+    std::vector<int> sms;     // GPU architectures every module has code for
     const std::vector<unsigned char>*wA = nullptr, *wB = nullptr; // in g_weightFiles
     nrweights::KernelWeights kw;
 };
@@ -844,7 +844,7 @@ std::string g_apiLogged; // the unsupported API already logged for the chosen se
 // weights family share one copy however their folders are spelled.
 std::map<std::pair<unsigned, unsigned long long>, std::vector<unsigned char>> g_weightFiles;
 std::map<std::pair<unsigned, unsigned long long>, ksetconvert::Map> g_weightMaps; // the same for the maps
-std::map<std::wstring, Set> g_loaded; // key: lower-cased folder
+std::map<std::wstring, Set> g_loaded;                                             // key: lower-cased folder
 // Edits that could not be put back. While any are left no create runs (the model DLL is not the base any more), and
 // every create starts by trying again.
 std::vector<Patch> g_unrestored;

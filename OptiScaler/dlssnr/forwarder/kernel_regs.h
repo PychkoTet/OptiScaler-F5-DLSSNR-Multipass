@@ -125,10 +125,10 @@ struct Recipe
 {
     bool ok = false;
     std::string name;
-    std::string basedOn;   // empty = a shipped set
-    int regs[kParts] = {}; // 0 = the set's own
-    int src[kParts] = {};  // 0 = none; 75, 86, 89 or 120: the limits another architecture's kernels have
-                           // (reg.<part>=as86)
+    std::string basedOn;      // empty = a shipped set
+    int regs[kParts] = {};    // 0 = the set's own
+    int src[kParts] = {};     // 0 = none; 75, 86, 89 or 120: the limits another architecture's kernels have
+                              // (reg.<part>=as86)
     bool hostKernels = false; // host_kernels=1: no module files of its own, the kernels are the model DLL's
     std::string error;
     bool HasEdits() const

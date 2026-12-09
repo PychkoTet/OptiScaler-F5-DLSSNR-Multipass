@@ -70,7 +70,7 @@ struct Manifest
     std::string name;
     std::string engine; // "nvfp4", "int8" or "fp8"
     Kind kind = Kind::Nvfp4;
-    std::string dll;    // plain file name of the plugin, one of the listed files
+    std::string dll; // plain file name of the plugin, one of the listed files
     std::string source;
     std::string
         filesFrom; // a plain folder name in the OptiScaler folder that holds the set's files; empty = the set's own
@@ -1039,13 +1039,13 @@ class VerifiedSets
 struct EngineInput
 {
     Kind kind = Kind::Nvfp4;
-    std::string dllName = "nr_engine.dll";       // the set's plugin, for "is missing or would not load"
-    std::string name;                            // the latched set, "NVFP4 (RTX 50)"
+    std::string dllName = "nr_engine.dll"; // the set's plugin, for "is missing or would not load"
+    std::string name;                      // the latched set, "NVFP4 (RTX 50)"
     bool manifestOk = true;
     bool manifestNewer = false; // the manifest asks for something only a newer OptiScaler runs
-    std::string gpuName;    // the adapter, for "Active: ... on RTX 5070 Ti"
-    std::string gpuRefusal; // GpuRefusal(adapter)
-    bool checking = false;  // the files are being read
+    std::string gpuName;        // the adapter, for "Active: ... on RTX 5070 Ti"
+    std::string gpuRefusal;     // GpuRefusal(adapter)
+    bool checking = false;      // the files are being read
     unsigned long long checkedBytes = 0;
     unsigned long long totalBytes = 0;
     std::string damagedFile;  // the first file that does not match the manifest
