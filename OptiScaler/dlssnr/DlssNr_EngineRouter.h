@@ -784,7 +784,7 @@ class Router
     int _weightsB = 0;          // Model B's weights number
     EvalHints _hints;
     std::map<void*, Feature> _features;
-    std::map<std::pair<uintptr_t, ID3D12Device*>, Plugin> _devices;              // (plugin id, device) -> that plugin
+    std::map<std::pair<uintptr_t, ID3D12Device*>, Plugin> _devices; // (plugin id, device) -> that plugin
     std::map<std::pair<uintptr_t, ID3D12Device*>, std::set<int>>
         _deviceWeights; // Model A weights each plugin keeps per device
     std::map<std::pair<uintptr_t, ID3D12Device*>, std::set<int>> _deviceWeightsB; // and Model B's

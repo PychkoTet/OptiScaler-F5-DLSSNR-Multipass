@@ -1319,7 +1319,7 @@ static void RenderKernelsPage(Config* config, float menuResScale)
                 {
                     if (name == listed)
                     {
-                        DlssNr::KernelSet::Retry(); // the same set chosen again reads a refused one afresh
+                        DlssNr::KernelSet::Retry();     // the same set chosen again reads a refused one afresh
                         DlssNr::Engine::RequestRetry(); // an engine set: the render thread checks its files and plugin
                                                         // again
                     }

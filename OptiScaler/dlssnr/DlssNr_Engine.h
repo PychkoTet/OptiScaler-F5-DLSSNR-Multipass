@@ -49,7 +49,7 @@ struct State
     std::atomic<unsigned long long> checked { 0 }; // bytes read so far
     std::atomic<bool> cancel { false };
     unsigned long long total = 0; // bytes to read
-    std::string damaged; // the first file that does not match
+    std::string damaged;          // the first file that does not match
     // Model B (INT8 sets that carry its files): the first of its files that is missing or damaged, and whether it can
     // run (files fine, the plugin has the export). A fault here leaves Model A running and Preset B on the DLL.
     std::string damagedB;
