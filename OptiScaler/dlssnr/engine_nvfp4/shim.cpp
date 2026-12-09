@@ -45,6 +45,7 @@
 #include "NrSwin4.h"
 
 #include "vit_reuse.h"
+#include "../../shaders/dlssnr/DlssNr_EngineMotion.h" // the formats the host makes motion fit
 
 #define NR_ENGINE_API extern "C" __declspec(dllexport)
 
@@ -166,11 +167,8 @@ bool SupportedFormat(DXGI_FORMAT f)
     return f == DXGI_FORMAT_R16G16B16A16_FLOAT || f == DXGI_FORMAT_R8G8B8A8_UNORM || f == DXGI_FORMAT_R10G10B10A2_UNORM;
 }
 
-// The same list as DlssNr_EngineMotion.h EngineReads (the host makes motion fit this)
-bool SupportedMotionFormat(DXGI_FORMAT f)
-{
-    return f == DXGI_FORMAT_R16G16_FLOAT || f == DXGI_FORMAT_R32G32_FLOAT || f == DXGI_FORMAT_R16G16B16A16_FLOAT;
-}
+// The host makes motion fit this list (DlssNr_EngineMotion.h), so it is the host's own
+bool SupportedMotionFormat(DXGI_FORMAT f) { return DlssNr::EngineMotion::EngineReads(f); }
 
 std::string Describe(const std::exception& e)
 {
