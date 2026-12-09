@@ -129,8 +129,9 @@ inline std::string SafeRelativePath(std::string_view raw)
     if (path.empty() || path.size() > 200 || path.front() == '/' || path.back() == '/' ||
         path.find(':') != std::string::npos || path.find_first_of("*?\"<>|") != std::string::npos)
         return {};
+    // ASCII only: a name in another script is not one the manifests of our sets use, and the file check compares bytes
     for (char c : path)
-        if ((unsigned char) c < 32)
+        if ((unsigned char) c < 32 || (unsigned char) c > 126)
             return {};
     size_t at = 0;
     while (at <= path.size())
@@ -801,22 +802,27 @@ inline std::string PresetName(unsigned preset)
 
 // One line per pass that does not run on the engine ("Pass 2 uses Preset B: the DLL's own kernels run for it"). The
 // set is taken as ready here: the lines say what the set would not run.
+// dllKnown: the model DLL's version is read once Neural Rendering starts; until then whether Default (and the old 3)
+// run on the engine is not known, and no line says they do not.
 inline std::vector<std::string> PassLines(const std::vector<unsigned>& presets, bool modelBReady = false,
-                                          bool dllHasSmall = false)
+                                          bool dllHasSmall = false, bool dllKnown = true)
 {
     std::vector<std::string> lines;
     for (size_t i = 0; i < presets.size(); ++i)
-        if (!PassUsesEngine(true, true, presets[i], modelBReady, dllHasSmall))
+        if (!PassUsesEngine(true, true, presets[i], modelBReady, dllHasSmall) &&
+            !(modelBReady && !dllKnown && (presets[i] == 0 || presets[i] == 3)))
             lines.push_back("Pass " + std::to_string(i + 1) + " uses " + PresetName(presets[i]) +
                             ": the DLL's own kernels run for it");
     return lines;
 }
 
 // The grey line of the Kernels page under the set: which presets it runs (the same rule as ModelFor)
-inline std::string PresetsLine(bool modelBReady, bool dllHasSmall)
+inline std::string PresetsLine(bool modelBReady, bool dllHasSmall, bool dllKnown = true)
 {
     if (!modelBReady)
         return "Preset A runs this set; Preset B and Default run the DLL's own kernels.";
+    if (!dllKnown)
+        return "Preset A and Preset B run this set; Default is not known yet (it depends on the model DLL).";
     if (dllHasSmall)
         return "Preset A, Preset B and Default run this set.";
     return "Preset A and Preset B run this set; Default runs the DLL's own kernels.";
@@ -1057,9 +1063,10 @@ struct EngineInput
     bool modelBReady = false;    // the set has Model B and it can run (the "no pass" line then says "on this set")
     std::string modelBFile;      // the first Model B file that is missing or damaged ("" = none; ModelBLine)
     bool modelBOld = false;      // the plugin has no Model B export (ModelBOldLine)
-    std::string modelBFailed;    // the reason a Model B create or evaluate failed ("" = none; ModelBFailedLine)
+    bool modelBDidFail = false; // a Model B create or evaluate failed (a flag of its own: the reason text may be empty)
+    std::string modelBFailed;   // the reason it failed (ModelBFailedLine)
     // Model B is known not to run on this set (the page says Preset B uses the DLL); false while it is only unchecked
-    bool ModelBRefused() const { return !modelBFile.empty() || modelBOld || !modelBFailed.empty(); }
+    bool ModelBRefused() const { return !modelBFile.empty() || modelBOld || modelBDidFail; }
 };
 
 // The Reuse bottleneck line of the page for the kind of the set
@@ -1114,13 +1121,21 @@ inline EngineStatus StatusFor(const EngineInput& in)
                      : "Base is running: " + ReasonText(in.createReason, in.kind),
                  2, true };
     if (in.featureBuilt && !in.anyPassOnEngine)
+    {
+        // Every pass is on Preset B or Default, and Model B has a fault: Try again is the one thing that can help
+        if (!in.modelBFile.empty() || in.modelBDidFail)
+            return { std::string("No pass runs on this set: its Model B ") +
+                         (!in.modelBFile.empty() ? "files are missing or damaged" : "stopped") +
+                         ", so Preset B uses the DLL's own kernels. Try again",
+                     2, true };
         return { std::string(in.modelBReady ? "No pass runs on this set: " : "No pass runs Preset A: ") +
                      KindLabel(in.kind) + " is not used",
                  2, false };
+    }
     if (!in.featureBuilt || !in.engineRunning)
         return { "Restarting Neural Rendering", 0, false };
     // Active, but Model B's files are damaged or its create failed: Try again is still offered (the status stays good)
-    const bool tryAgain = !in.modelBFile.empty() || !in.modelBFailed.empty();
+    const bool tryAgain = !in.modelBFile.empty() || in.modelBDidFail;
     return { "Active: " + in.name + (in.gpuName.empty() ? std::string() : " on " + in.gpuName), 1, tryAgain };
 }
 } // namespace DlssNr::EngineRules

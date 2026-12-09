@@ -53,6 +53,8 @@ int main()
     CHECK(!ParseManifest("format=1\nname=x\nengine=nvfp4\nengine_dll=..\\a.dll\nweights.A=0\nfile.1=a.dll|1|0\n").valid);
     CHECK(!ParseManifest("not a manifest").valid);
     CHECK(SafeRelativePath("nvfp4\\a\\b.bin") == "nvfp4/a/b.bin");
+    CHECK(SafeRelativePath("nvfp4/cafÃ©.bin").empty() && SafeRelativePath("a/.bin").empty() &&
+          SafeRelativePath("nvfp4/cafe.bin") == "nvfp4/cafe.bin"); // ASCII only
     CHECK(SafeRelativePath("a/./b").empty() && SafeRelativePath("/a").empty() && SafeRelativePath("a/").empty());
     CHECK(PlainName("NVFP4 (RTX 50)"));
     CHECK(PlainName("2xPass") && !PlainName("a/b") && !PlainName("") && !PlainName("end."));
@@ -309,8 +311,35 @@ int main()
         active.modelBOld = true;
         CHECK(StatusFor(active).severity == 1 && !StatusFor(active).retry && active.ModelBRefused());
         active.modelBOld = false;
+        active.modelBDidFail = true;
         active.modelBFailed = "x";
         CHECK(StatusFor(active).retry && active.ModelBRefused());
+        // the flag counts, not the text: a failure with no reason text is a failure too
+        active.modelBFailed.clear();
+        CHECK(StatusFor(active).retry && active.ModelBRefused());
+        active.modelBDidFail = false;
+        CHECK(!StatusFor(active).retry && !active.ModelBRefused());
+
+        // Only Preset B / Default passes (none on the engine): a Model B fault still offers Try again, in its own words
+        EngineInput onlyB = active;
+        onlyB.anyPassOnEngine = false;
+        CHECK(!StatusFor(onlyB).retry && StatusFor(onlyB).severity == 2);
+        onlyB.modelBDidFail = true;
+        onlyB.modelBFailed = "x";
+        CHECK(StatusFor(onlyB).retry && StatusFor(onlyB).severity == 2 &&
+              StatusFor(onlyB).text.find("Model B stopped") != std::string::npos);
+        onlyB.modelBDidFail = false;
+        onlyB.modelBFailed.clear();
+        onlyB.modelBFile = "int8_set3.bin";
+        CHECK(StatusFor(onlyB).retry && StatusFor(onlyB).text.find("files are missing or damaged") != std::string::npos);
+
+        // Default is not known to run on the engine before the model DLL's version is read: no line says it does not
+        CHECK(PassLines({ 1u, 0u }, true, false, false).empty() && PassLines({ 1u, 3u }, true, false, false).empty());
+        CHECK(PassLines({ 1u, 0u }, true, false, true).size() == 1);
+        CHECK(PassLines({ 1u, 2u }, false, false, false).size() == 1); // Preset B on a set without Model B: still said
+        CHECK(PresetsLine(true, false, false).find("Default is not known yet") != std::string::npos);
+        CHECK(PresetsLine(true, true, true) == "Preset A, Preset B and Default run this set.");
+        CHECK(PresetsLine(false, false, false) == PresetsLine(false, false, true));
     }
 
     // Reuse: VitEvery = 1 costs nothing (never asks for a save), 2 alternates, and nothing is restored from a list that
