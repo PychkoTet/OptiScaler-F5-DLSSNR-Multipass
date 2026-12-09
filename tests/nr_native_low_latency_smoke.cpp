@@ -517,6 +517,16 @@ int main()
         CHECK(PlanCap(cap).owner == CapOwner::Limiter);
         CHECK(PlanCap(cap).minimumIntervalUs == 0);
 
+        // ... f5low above XeLL's 3 generated frames tells it 3 (XL26): XeLL still lowers latency, the limiter keeps the cap
+        cap.xefgVsync = false;
+        cap.xellCountShort = true;
+        CHECK(!XellIdle(cap));
+        CHECK(PlanCap(cap).owner == CapOwner::Limiter);
+        CHECK(PlanCap(cap).minimumIntervalUs == 0);
+        cap.xellCountShort = false;
+        CHECK(PlanCap(cap).owner == CapOwner::LowLatency);
+        cap.xefgVsync = true;
+
         // ... V-Sync is XeLL's alone: Reflex in the split keeps its cap
         cap.method = Method::RealReflexWithXefg;
         CHECK(PlanCap(cap).owner == CapOwner::LowLatency);
@@ -940,6 +950,8 @@ int main()
         CHECK(!XellHoldsCap(true, true, false, false));
         CHECK(!XellHoldsCap(false, false, true, true)); // V-Sync: XeLL goes by the refresh rate
         CHECK(!XellHoldsCap(false, true, true, true));
+        CHECK(!XellHoldsCap(false, false, true, false, true)); // XeLL told fewer generated frames than shown (XL26)
+        CHECK(XellHoldsCap(false, false, true, false, false));
 
         // An input that never turned low latency off (a game that only marks frames): XeLL runs and gets the cap
         SleepMode off;

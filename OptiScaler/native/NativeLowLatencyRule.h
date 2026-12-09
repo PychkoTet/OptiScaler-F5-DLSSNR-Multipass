@@ -835,6 +835,7 @@ struct CapInputs
     bool fakenvapiXell = false;      // Method::Fakenvapi has picked XeLL (Anti-Lag 2 missing: fakenvapi falls back)
     uint32_t shownPerRendered = 1;   // frames XeFG shows per frame the game renders (1 + generated); 1 when it generates none
     bool xefgVsync = false;          // frame generation presents with V-Sync (State::fgPresentVsync)
+    bool xellCountShort = false;     // XeLL is told fewer generated frames than are shown (XeFGProxy::XellCountShort)
     bool xellCountsShown = true;     // XeLL counts shown frames: the XeFG library tells it about its own (XeFGProxy)
     bool driverMultipliesCap = false; // DLSS-G behind XeFG's API: the driver multiplies the interval (XeFGProxy)
     bool vkF5Low = false;             // F5Low on a native Vulkan swapchain: the driver never hears its multiplier
@@ -880,7 +881,11 @@ inline bool SplitLimiterKeepsCap(XefgLatency side, bool d3d11Bridge)
 // Whether XeFG's XeLL can keep the frame cap: not with V-Sync. XeLL then lines its frames up with the refresh rate
 // instead (Arkham Knight, NVIDIA: cap 90 with XeFG 2x gave 60 rendered on a 120 Hz screen, 56 gave about 33); with
 // V-Sync off it held the cap. OptiScaler's limiter keeps it then, XeLL gets no interval and still lowers latency.
-inline bool XellKeepsCap(bool xefgVsync) { return !xefgVsync; }
+// The same when XeLL is told fewer generated frames than are shown (f5low at 5x and 6x tells it 3, XeLL's most, so it
+// keeps lowering latency, XL26): an interval XeLL holds would count the wrong number of shown frames.
+inline bool XellKeepsCap(bool xefgVsync, bool xellCountShort = false) { return !xefgVsync && !xellCountShort; }
+// The frames XeLL counts per rendered one while f5low tells it 3 generated frames (XeLL's most)
+constexpr uint32_t kXellMaxShownPerRendered = 4;
 
 struct CapPlan
 {
@@ -935,7 +940,7 @@ inline CapPlan PlanCap(const CapInputs& in)
         return { CapOwner::Limiter, 0 };
 
     // XeFG's XeLL with V-Sync goes by the refresh rate, not the cap
-    if (in.method == Method::XellWithXefg && !XellKeepsCap(in.xefgVsync))
+    if (in.method == Method::XellWithXefg && !XellKeepsCap(in.xefgVsync, in.xellCountShort))
         return { CapOwner::Limiter, 0 };
 
     if (in.capFps <= 0.0f)

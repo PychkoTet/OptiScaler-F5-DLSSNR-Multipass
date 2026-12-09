@@ -86,7 +86,11 @@ bool XellHooks::update()
     // The game's XeLL counts shown frames when Intel's XeFG reports its generated frames to it; an XeFG library that
     // does not (xefg_cuda) leaves it counting the game's own, so the cap goes in per rendered frame (XL23)
     float fpsLimit = FrameLimit::CapFps();
-    if (!native::lowlatency::XellCountsShown())
+    if (native::lowlatency::XellCountShort())
+        // f5low above XeLL's 3 generated frames tells it 3 (XL26): XeLL counts 4 shown frames per rendered one
+        fpsLimit = native::lowlatency::CapPerRenderedFrame(fpsLimit, native::lowlatency::XefgShownPerRendered()) *
+                   (float) native::lowlatency::kXellMaxShownPerRendered;
+    else if (!native::lowlatency::XellCountsShown())
         fpsLimit = native::lowlatency::CapPerRenderedFrame(fpsLimit, native::lowlatency::XefgShownPerRendered());
 
     static float lastFpslimit = 0.0f;

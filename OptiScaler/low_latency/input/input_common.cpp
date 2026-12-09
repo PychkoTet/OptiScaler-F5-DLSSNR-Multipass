@@ -1646,7 +1646,8 @@ void InputCommon::update()
         in.xellHoldsCap = native::xefgreflex::XellHoldsCap(
             native::xefgreflex::XellSleepsOff(forceDisabled, blocked, game_turned_low_latency_off(),
                                               side != lloutput::XefgLatency::XeLL),
-            intelGpu, native::lowlatency::XefgGenerating(), state.fgPresentVsync.load(std::memory_order_relaxed));
+            intelGpu, native::lowlatency::XefgGenerating(), state.fgPresentVsync.load(std::memory_order_relaxed),
+            native::lowlatency::XellCountShort());
         in.fsrFgOutput = state.activeFgOutput == FGOutput::FSRFG;
         in.fgActive = state.CurrentFG() != nullptr && state.CurrentFG()->IsGenerating();
         in.blocked = blocked;
