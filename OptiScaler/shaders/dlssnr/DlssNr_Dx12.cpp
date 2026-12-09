@@ -39,6 +39,8 @@
 #include "DlssNr_CrossQueueGate.h"
 #include "DlssNr_SurfaceFormats.h"
 #include "DlssNr_MotionCrop.h"
+#include "DlssNr_EngineMotion.h"
+#include <shaders/resource_copy/RC_Dx12.h>
 #include "DlssNr_ActiveColor.h"
 #include "DlssNr_Views.h"
 #include "DlssNr_Contexts.h"
@@ -388,6 +390,9 @@ struct NrState
     unsigned int engineMotionW = 0;
     unsigned int engineMotionH = 0;
     DXGI_FORMAT engineMotionFormat = DXGI_FORMAT_UNKNOWN;
+    // The shader copy that turns a motion format the engine cannot read into RG32F (DlssNr_EngineMotion.h); made on the
+    // first such frame, parked like the resize shaders
+    RC_Dx12* motionCopier = nullptr;
 
     // The model's skin mask (DlssNr_SkinMask.h, DlssNr_SkinMask.inl): the latest mask and the one before it (its
     // history), both R32_FLOAT at the resolve's size and at rest as shader resources; the token guide the upsample
@@ -1187,6 +1192,7 @@ struct NrRetired
     // it on the spot reset the GPU when the NR downscaler was changed in the menu (2026-11-22, NBA 2K27).
     OS_Dx12* scaler = nullptr;
     SGSR1_Dx12* sgsr1 = nullptr;
+    RC_Dx12* copier = nullptr; // the engine's motion conversion (EngineMotionFor), parked for the same reason
 };
 
 // When they are freed: DlssNr_Retire.h.
@@ -1381,6 +1387,8 @@ template <typename Shader> void ParkNrShader(Shader*& shader)
     NrRetired r;
     if constexpr (std::is_same_v<Shader, OS_Dx12>)
         r.scaler = shader;
+    else if constexpr (std::is_same_v<Shader, RC_Dx12>)
+        r.copier = shader;
     else
         r.sgsr1 = shader;
     shader = nullptr;
@@ -1456,6 +1464,7 @@ void FreeNrRetiredNow(const NrRetired& r)
 
     delete r.scaler;
     delete r.sgsr1;
+    delete r.copier;
 }
 
 void FreeNrRetired(const NrRetired& r, bool gpuConfirmed)
@@ -2383,38 +2392,67 @@ ID3D12Resource* CreateGuideClone(ID3D12Device* device, ID3D12Resource* source, b
 // copy of it when it is not. NGX requires its inputs in NON_PIXEL_SHADER_RESOURCE at evaluate time,
 // which is a documented contract rather than a guess about any one game's frame graph, so that is
 // the state transitioned away from and back to here.
-// The engine reads the motion from 0,0 of a texture of the motion's own size. When the game's motion is a sub-rectangle
-// of a bigger texture (or starts away from 0,0), the rectangle is copied out into a texture of its own. Returns null
-// when the game's motion can be used as it is, or the copy could not be made (the engine then says so itself).
-ID3D12Resource* CropEngineMotion(ID3D12Device* device, ID3D12GraphicsCommandList* cmdList, ID3D12Resource* motion,
-                                 unsigned int baseX, unsigned int baseY, unsigned int& width, unsigned int& height)
+// The engine reads the motion from 0,0 of a texture of the motion's own size, in RG16F, RG32F or RGBA16F
+// (DlssNr_EngineMotion.h). When the game's motion is a rectangle of a bigger texture (or starts away from 0,0), is the
+// packed motion of Compress screen edges (allocated for the biggest picture), or is in another format, it is copied
+// into a texture of its own: the same format by a plain copy, any other float / normalised format by a shader copy into
+// RG32F that keeps the values. Returns null when the motion can be used as it is, or the copy could not be made (the
+// engine then says so itself, with the sizes).
+ID3D12Resource* EngineMotionFor(ID3D12Device* device, ID3D12GraphicsCommandList* cmdList, ID3D12Resource* motion,
+                                unsigned int baseX, unsigned int baseY, unsigned int width, unsigned int height)
 {
     if (motion == nullptr)
         return nullptr;
     const auto desc = motion->GetDesc();
-    if (baseX == 0 && baseY == 0 && width == desc.Width && height == desc.Height)
-        return nullptr;
-    if (width == 0 || height == 0 || baseX + width > desc.Width || baseY + height > desc.Height)
+    const auto decision =
+        DlssNr::EngineMotion::Decide((unsigned int) desc.Width, desc.Height, desc.Format, baseX, baseY, width, height);
+    if (decision.plan == DlssNr::EngineMotion::Plan::AsIs || decision.plan == DlssNr::EngineMotion::Plan::Refuse)
         return nullptr;
 
+    const bool convert = decision.plan == DlssNr::EngineMotion::Plan::Convert;
+    if (convert)
+    {
+        // The copy writes an RG32F texture through a UAV
+        D3D12_FEATURE_DATA_FORMAT_SUPPORT support { decision.format };
+        if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support))) ||
+            !(support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE))
+            return nullptr;
+        if (g_nr.motionCopier == nullptr)
+            g_nr.motionCopier = new RC_Dx12("DLSS-NR engine motion", device);
+        if (!g_nr.motionCopier->IsInit())
+            return nullptr;
+    }
+
     if (g_nr.engineMotion != nullptr &&
-        (g_nr.engineMotionW != width || g_nr.engineMotionH != height || g_nr.engineMotionFormat != desc.Format))
+        (g_nr.engineMotionW != width || g_nr.engineMotionH != height || g_nr.engineMotionFormat != decision.format))
         ParkNrResource(g_nr.engineMotion);
     if (g_nr.engineMotion == nullptr)
     {
-        g_nr.engineMotion = CreateScratch(device, desc.Format, width, height);
+        g_nr.engineMotion = CreateScratch(device, decision.format, width, height);
         if (g_nr.engineMotion == nullptr)
             return nullptr;
         g_nr.engineMotionW = width;
         g_nr.engineMotionH = height;
-        g_nr.engineMotionFormat = desc.Format;
+        g_nr.engineMotionFormat = decision.format;
         // Born in UAV state; it lives in the state the engine reads it in
         Barrier(cmdList, g_nr.engineMotion, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
 
-    DlssNr::CopyMotionRegion(cmdList, motion, g_nr.engineMotion, baseX, baseY, width, height);
-    return g_nr.engineMotion;
+    if (!convert)
+    {
+        DlssNr::CopyMotionRegion(cmdList, motion, g_nr.engineMotion, baseX, baseY, width, height);
+        return g_nr.engineMotion;
+    }
+
+    // The game's motion is at rest in NON_PIXEL_SHADER_RESOURCE, which the shader reads it in
+    Barrier(cmdList, g_nr.engineMotion, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    const bool done =
+        g_nr.motionCopier->Dispatch(cmdList, motion, g_nr.engineMotion, baseX, baseY, 0, 0, width, height);
+    Barrier(cmdList, g_nr.engineMotion, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    return done ? g_nr.engineMotion : nullptr;
 }
 
 ID3D12Resource* ReadableGuide(ID3D12Device* device, ID3D12GraphicsCommandList* cmdList,
@@ -2981,6 +3019,7 @@ void SwapView(ViewState& v)
     NR_VIEW_SWAP(engineMotionW);
     NR_VIEW_SWAP(engineMotionH);
     NR_VIEW_SWAP(engineMotionFormat);
+    NR_VIEW_SWAP(motionCopier);
 #undef NR_VIEW_SWAP
 
     namespace ec = EdgeCompression;
@@ -3050,6 +3089,7 @@ void ParkLoadedView()
     // The resize shaders wait for the GPU like the textures they write (ParkNrShader).
     ParkNrShader(g_nr.superUp);
     ParkNrShader(g_nr.superDown);
+    ParkNrShader(g_nr.motionCopier);
     ParkNrShader(g_nr.sgsr1UpAnswer);
 
     EdgeCompression::Release();
@@ -6809,7 +6849,7 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
         g_ngxTime->Start(cmdList);
 
     DlssNr::Engine::Route().ClearEvalFailure();
-    // The motion an engine pass is handed (see CropEngineMotion): the game's own unless that is a sub-rectangle
+    // The motion an engine pass is handed (see EngineMotionFor): the game's own unless it needs a copy
     ID3D12Resource* engineMotionIn = nullptr;
     unsigned int engineMotionInW = evalMotionW, engineMotionInH = evalMotionH;
     bool engineMotionTried = false;
@@ -6858,11 +6898,13 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
             hints.slot = (long long) (g_nr.successfulDispatches & 0x3FFFFFFFFFFFFFFFull);
             hints.forcedFull = vitEveryFrame;
             DlssNr::Engine::Route().SetHints(hints);
-            if (!engineMotionTried && !spatial)
+            if (!engineMotionTried)
             {
+                // The packed motion (spatial) is a rectangle from 0,0 of a texture made for the biggest picture
                 engineMotionTried = true;
-                engineMotionIn = CropEngineMotion(device, cmdList, evalMotion, evalMotionBaseX, evalMotionBaseY,
-                                                  evalMotionW, evalMotionH);
+                engineMotionIn =
+                    EngineMotionFor(device, cmdList, spatial ? modelMotion : evalMotion, spatial ? 0u : evalMotionBaseX,
+                                    spatial ? 0u : evalMotionBaseY, evalMotionW, evalMotionH);
             }
         }
         else
@@ -6887,7 +6929,7 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
         }
         result = g_nr.evaluate(
             cmdList, passFeature, g_nr.capabilityParams, passInput, modelDepth,
-            spatial ? modelMotion : (engineFeature && engineMotionIn != nullptr ? engineMotionIn : evalMotion),
+            engineFeature && engineMotionIn != nullptr ? engineMotionIn : (spatial ? modelMotion : evalMotion),
             passOutput, modelWidth, modelHeight, evalGuideW, evalGuideH,
             engineFeature && engineMotionIn != nullptr ? engineMotionInW : evalMotionW,
             engineFeature && engineMotionIn != nullptr ? engineMotionInH : evalMotionH, evalDepthX, evalDepthY,
@@ -9137,6 +9179,8 @@ void Shutdown()
         g_nr.engineMotion->Release();
         g_nr.engineMotion = nullptr;
     }
+    delete g_nr.motionCopier;
+    g_nr.motionCopier = nullptr;
     // (The safe start's marker is not cleared here: nothing calls this function today, a normal exit of the game is
     // not observed. DlssNr_SafeStart.h counts dead sessions for that reason.)
     DlssNr::Engine::Shutdown();
