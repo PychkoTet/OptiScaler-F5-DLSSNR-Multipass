@@ -220,7 +220,7 @@ The Kernels page of the Neural Rendering menu lists three sets that run the main
 3. Copy **only** the folder `OptiScaler\nvfp4` from it into your OptiScaler folder, so that it ends up at `<game>\OptiScaler\nvfp4` (next to `nr_kernels`). If a folder `nvfp4` is already there, merge into it and keep the files that are in it: do not delete it first.
 4. Open the Neural Rendering menu, Kernels page, choose a set and turn Neural Rendering off and on. If you put the folder there while the game was running, choose the set again or use Try again.
 
-Which card uses which set: NVFP4 needs an RTX 50. INT8 and FP8 are made for RTX 30 and newer, but they have been run on RTX 50 only: **not tested on RTX 30 or RTX 40**. A set the card cannot run says so in the list. The sets run the passes on Preset A; the other passes keep the DLL's own kernels. Nothing is read until you choose a set, and the first check of a set reads its files once (a few seconds, shown in the status line).
+Which card uses which set: NVFP4 needs an RTX 50. INT8 and FP8 are made for RTX 30 and newer, but they have been run on RTX 50 only: **not tested on RTX 30 or RTX 40**. A set the card cannot run says so in the list. The sets run the passes on Preset A, and an INT8 set that has Model B also the passes on Preset B (and on Default, with a 310.9.16 or newer DLL); the other passes keep the DLL's own kernels. Nothing is read until you choose a set, and the first check of a set reads its files once (a few seconds, shown in the status line).
 
 ## Individual pass controls
 
