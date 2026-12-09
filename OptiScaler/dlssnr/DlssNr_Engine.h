@@ -49,8 +49,8 @@ struct State
     std::atomic<unsigned long long> checked { 0 }; // bytes read so far
     std::atomic<bool> cancel { false };
     unsigned long long total = 0; // bytes to read
-    std::string damaged; // the first file that does not match
-    std::string filesRefusal; // the files_from folder is missing or another version (EngineRules::FilesFromLine)
+    std::string damaged;          // the first file that does not match
+    std::string filesRefusal;     // the files_from folder is missing or another version (EngineRules::FilesFromLine)
     bool dllFailed = false;
     std::string dllReason; // why the plugin cannot run its kind, in words (empty = it would not load)
     bool verified = false; // files matched and the plugin is loaded
