@@ -2478,13 +2478,17 @@ ID3D12Resource* CreateGuideClone(ID3D12Device* device, ID3D12Resource* source, b
 // another format, it is copied into a texture of its own: the same format by a plain copy, any other float / normalised
 // format by a shader copy into RG32F that keeps the values. Returns null when the motion can be used as it is, or the
 // copy could not be made (the engine then says so itself, with the sizes).
+// fits: false when the engine will be handed motion it cannot read (nothing usable could be made).
 ID3D12Resource* EngineMotionFor(ID3D12Device* device, ID3D12GraphicsCommandList* cmdList, ID3D12Resource* motion,
-                                unsigned int baseX, unsigned int baseY, unsigned int width, unsigned int height)
+                                unsigned int baseX, unsigned int baseY, unsigned int width, unsigned int height,
+                                bool& fits)
 {
+    fits = true;
     // A step that fails is said once, with the step, and the engine then says what it could not read (the plugin's own
     // refusal carries the sizes)
-    auto SaidOnce = [](int reason, const char* what) -> ID3D12Resource*
+    auto SaidOnce = [&fits](int reason, const char* what) -> ID3D12Resource*
     {
+        fits = false;
         static unsigned said = 0;
         if (!(said & (1u << reason)))
         {
@@ -2499,8 +2503,13 @@ ID3D12Resource* EngineMotionFor(ID3D12Device* device, ID3D12GraphicsCommandList*
     const auto decision =
         DlssNr::EngineMotion::Decide((unsigned int) desc.Width, desc.Height, desc.Format, baseX, baseY, width, height,
                                      desc.DepthOrArraySize, desc.SampleDesc.Count);
-    if (decision.plan == DlssNr::EngineMotion::Plan::AsIs || decision.plan == DlssNr::EngineMotion::Plan::Refuse)
+    if (decision.plan == DlssNr::EngineMotion::Plan::AsIs)
         return nullptr;
+    if (decision.plan == DlssNr::EngineMotion::Plan::Refuse)
+    {
+        fits = false; // the engine says why (size, rectangle and format) when it is handed this
+        return nullptr;
+    }
 
     const bool convert = decision.plan == DlssNr::EngineMotion::Plan::Convert;
     if (convert)
@@ -6982,6 +6991,7 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
     ID3D12Resource* engineMotionIn = nullptr;
     unsigned int engineMotionInW = evalMotionW, engineMotionInH = evalMotionH;
     bool engineMotionTried = false;
+    bool engineMotionFits = true; // the engine can read the motion it is handed (EngineMotionFor)
     for (unsigned int pass = 0; !reused && !cached && pass < effectivePasses && result == NVSDK_NGX_Result_Success;
          ++pass)
     {
@@ -7026,15 +7036,17 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
             hints.every = std::clamp(cfg.DlssNrVitEvery.value_or_default(), 1u, 2u);
             hints.slot = (long long) (g_nr.successfulDispatches & 0x3FFFFFFFFFFFFFFFull);
             hints.forcedFull = vitEveryFrame;
-            DlssNr::Engine::Route().SetHints(hints);
             if (!engineMotionTried)
             {
                 // The packed motion (spatial) is a rectangle from 0,0 of its texture, which may be allocated bigger
                 engineMotionTried = true;
-                engineMotionIn =
-                    EngineMotionFor(device, cmdList, spatial ? modelMotion : evalMotion, spatial ? 0u : evalMotionBaseX,
-                                    spatial ? 0u : evalMotionBaseY, evalMotionW, evalMotionH);
+                engineMotionIn = EngineMotionFor(device, cmdList, spatial ? modelMotion : evalMotion,
+                                                 spatial ? 0u : evalMotionBaseX, spatial ? 0u : evalMotionBaseY,
+                                                 evalMotionW, evalMotionH, engineMotionFits);
             }
+            // The router counts an evaluation that fails on motion it could not be given against the whole engine
+            hints.motionFits = engineMotionFits;
+            DlssNr::Engine::Route().SetHints(hints);
         }
         else
             DlssNrNative::BeginEvaluate(

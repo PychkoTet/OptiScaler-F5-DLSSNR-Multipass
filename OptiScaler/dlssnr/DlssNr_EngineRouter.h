@@ -82,6 +82,10 @@ struct EvalHints
     unsigned int every = 1;  // [DlssNr] VitEvery
     long long slot = -1;     // the frame number, the same for every pass of a frame
     bool forcedFull = false; // Reuse detail or the edit cache runs: compute every time, keep nothing
+    // The motion the host hands this frame's engine passes is usable (a texture of its own size in a format the engine
+    // reads, DlssNr_EngineMotion.h, or none at all). When it is not, a failing evaluation says nothing about Model B in
+    // particular: it takes the whole engine off, once.
+    bool motionFits = true;
 };
 
 // Tells when the list a result was kept on is discarded. Returns false when that cannot be watched (the command list
@@ -350,6 +354,7 @@ class Router
         Forwarder fwd;
         EngineRules::ReuseMode mode = EngineRules::ReuseMode::Off;
         bool modelBFeature = false;
+        bool motionFits = true;
         {
             std::lock_guard<std::mutex> lock(_m);
             auto it = _features.find(feature);
@@ -367,6 +372,7 @@ class Router
                 // The plugin that made the feature runs it, whatever set is latched now
                 plugin = f.plugin;
                 modelBFeature = f.modelB;
+                motionFits = _hints.motionFits;
                 if (plugin.reuse)
                     mode = EngineRules::ChooseReuse(_hints.every, _hints.slot, reset != 0, _hints.forcedFull,
                                                     EngineRules::SaveUsable(state), f.skips);
@@ -401,7 +407,8 @@ class Router
             {
                 // Model B failing leaves Model A running: only Preset B moves to the DLL (the frame still passes
                 // through once, and the next build gives Preset B to the DLL)
-                if (modelBFeature)
+                // (unless the motion handed over did not fit: that is every pass's failure, not Model B's)
+                if (modelBFeature && motionFits)
                     NoteModelBFailureLocked(error);
                 else
                     NoteFailureLocked(error);
