@@ -82,6 +82,10 @@ struct EvalHints
     unsigned int every = 1;  // [DlssNr] VitEvery
     long long slot = -1;     // the frame number, the same for every pass of a frame
     bool forcedFull = false; // Reuse detail or the edit cache runs: compute every time, keep nothing
+    // The motion the host hands this frame's engine passes is usable (a texture of its own size in a format the engine
+    // reads, DlssNr_EngineMotion.h, or none at all). When it is not, a failing evaluation says nothing about Model B in
+    // particular: it takes the whole engine off, once.
+    bool motionFits = true;
 };
 
 // Tells when the list a result was kept on is discarded. Returns false when that cannot be watched (the command list
@@ -175,6 +179,7 @@ class Router
     {
         std::lock_guard<std::mutex> lock(_m);
         _dllSmall = has;
+        _dllKnown = true;
     }
     void SetWeights(int number)
     {
@@ -244,6 +249,12 @@ class Router
     {
         std::lock_guard<std::mutex> lock(_m);
         return _reasonB;
+    }
+    // The render path has read the model DLL's version (SetDllSmall was told): until then Default is not known
+    bool DllKnown()
+    {
+        std::lock_guard<std::mutex> lock(_m);
+        return _dllKnown;
     }
     bool DllHasSmall()
     {
@@ -350,6 +361,7 @@ class Router
         Forwarder fwd;
         EngineRules::ReuseMode mode = EngineRules::ReuseMode::Off;
         bool modelBFeature = false;
+        bool motionFits = true;
         {
             std::lock_guard<std::mutex> lock(_m);
             auto it = _features.find(feature);
@@ -367,6 +379,7 @@ class Router
                 // The plugin that made the feature runs it, whatever set is latched now
                 plugin = f.plugin;
                 modelBFeature = f.modelB;
+                motionFits = _hints.motionFits;
                 if (plugin.reuse)
                     mode = EngineRules::ChooseReuse(_hints.every, _hints.slot, reset != 0, _hints.forcedFull,
                                                     EngineRules::SaveUsable(state), f.skips);
@@ -401,7 +414,8 @@ class Router
             {
                 // Model B failing leaves Model A running: only Preset B moves to the DLL (the frame still passes
                 // through once, and the next build gives Preset B to the DLL)
-                if (modelBFeature)
+                // (unless the motion handed over did not fit: that is every pass's failure, not Model B's)
+                if (modelBFeature && motionFits)
                     NoteModelBFailureLocked(error);
                 else
                     NoteFailureLocked(error);
@@ -513,6 +527,21 @@ class Router
                     std::chrono::milliseconds limit = kHoldLimit)
     {
         return HoldCreateAny(device, { preset }, now, limit);
+    }
+    // The wait of an extra pass (2 and up). Pass 1 is a live feature of the engine: the old weights of the device stay
+    // on the GPU for as long as it lives, so waiting for them to go could only run into the limit (3 s without Neural
+    // Rendering). No wait then; the new weights load beside the old ones.
+    bool HoldCreateExtraPass(void* pass1Feature, ID3D12Device* device, int preset,
+                             std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now(),
+                             std::chrono::milliseconds limit = kHoldLimit)
+    {
+        if (Owns(pass1Feature))
+        {
+            std::lock_guard<std::mutex> lock(_m);
+            _holding = false;
+            return false;
+        }
+        return HoldCreate(device, preset, now, limit);
     }
     // The same for the presets of several passes at once: the create waits when ANY of them would. One call keeps the
     // wait's clock (separate calls per pass would restart it every time one of them was not waiting).
@@ -749,6 +778,7 @@ class Router
     bool _modelB = false;       // Model B's files are checked (SetModelB)
     bool _modelBFailed = false; // a Model B create or evaluate failed (until Retry)
     std::string _reasonB;       // ... and why
+    bool _dllKnown = false;     // SetDllSmall was called
     bool _dllSmall = false;     // the model DLL has the small network
     std::wstring _packDirB;     // Model B's folder
     int _weightsB = 0;          // Model B's weights number

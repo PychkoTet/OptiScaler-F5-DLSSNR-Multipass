@@ -1251,6 +1251,8 @@ static const char* EnginePresetWords()
     auto& route = DlssNr::Engine::Route();
     if (!route.ModelBReady())
         return "Preset A";
+    if (!route.DllKnown())
+        return "Preset A and Preset B";
     return route.DllHasSmall() ? "Preset A, Preset B and Default" : "Preset A and Preset B";
 }
 static bool EngineRunsPass(Config* config, unsigned pass)
@@ -1313,7 +1315,8 @@ static void RenderKernelsPage(Config* config, float menuResScale)
                     if (name == listed)
                     {
                         DlssNr::KernelSet::Retry(); // the same set chosen again reads a refused one afresh
-                        DlssNr::Engine::Retry();    // an engine set: its files and plugin are checked again
+                        DlssNr::Engine::RequestRetry(); // an engine set: the render thread checks its files and plugin
+                                                        // again
                     }
                     config->DlssNrKernelSet = name;
                 }
@@ -1406,7 +1409,7 @@ static void RenderKernelsPage(Config* config, float menuResScale)
                 DlssNr::KernelRegs::TryAgain(chosen); // a set held back after a dead session may run again
                 DlssNr::KernelSet::NoteSwitch();      // and the next look latches it
                 DlssNr::KernelSet::Retry();           // read from disk again at the next build
-                DlssNr::Engine::Retry();              // an engine set: check its files and plugin again
+                DlssNr::Engine::RequestRetry(); // an engine set: the render thread checks its files and plugin again
                 DlssNr::RetryAfterFailure();
             }
         }
@@ -1422,16 +1425,17 @@ static void RenderKernelsPage(Config* config, float menuResScale)
             const bool modelBShown =
                 DlssNr::EngineRules::ModelBShown(manifest.valid && manifest.hasModelB, in.engine.ModelBRefused());
             const bool dllSmall = DlssNr::Engine::Route().DllHasSmall();
-            for (const auto& text : DlssNr::EngineRules::PassLines(passPresets, modelBShown, dllSmall))
+            const bool dllKnown = DlssNr::Engine::Route().DllKnown();
+            for (const auto& text : DlssNr::EngineRules::PassLines(passPresets, modelBShown, dllSmall, dllKnown))
                 line(amber, text);
             if (!in.engine.modelBFile.empty())
                 line(amber, DlssNr::EngineRules::ModelBLine(in.engine.modelBFile));
             else if (in.engine.modelBOld)
                 line(amber, DlssNr::EngineRules::ModelBOldLine(in.engine.dllName));
-            else if (!in.engine.modelBFailed.empty())
+            else if (in.engine.modelBDidFail)
                 line(amber, DlssNr::EngineRules::ModelBFailedLine(
                                 DlssNr::EngineRules::ReasonText(in.engine.modelBFailed, in.engine.kind)));
-            ImGui::TextDisabled("%s", DlssNr::EngineRules::PresetsLine(modelBShown, dllSmall).c_str());
+            ImGui::TextDisabled("%s", DlssNr::EngineRules::PresetsLine(modelBShown, dllSmall, dllKnown).c_str());
 
             // The weights this set offers (names from its manifest), kept in the same Preset A weights setting
             auto& option = config->DlssNrWeightsSetA;
@@ -6223,7 +6227,8 @@ static void RenderPassesPage(Config* config, float menuResScale)
         "the cost, softer; only in 310.9 DLLs). Default: the DLL decides, which is the small model on 310.9 DLLs. "
         "310.8 "
         "DLLs have only the main model, so the preset changes nothing there. Passes 4 and up use Pass 1's preset. An "
-        "engine set on the Kernels page runs Preset A, and Preset B too when the set has Model B.";
+        "engine set on the Kernels page runs Preset A, and Preset B too when the set has Model B (Default as well, "
+        "with a 310.9.16 or newer DLL).";
 
     // How many passes, how much each passes on and the limit, above the passes they add (the pass presets on Status &
     // Presets set the same count). This page's item width (pushed above) keeps the slider at its width.

@@ -1271,6 +1271,38 @@ static int ModeCrop(Gpu& g, const wchar_t* pack, int set, UINT w, UINT h, int fr
         return big;
     };
     const auto big = bigAt(bx, by), packedBig = bigAt(0, 0);
+    // the packed motion of Compress screen edges is RG32F: the same values, from 0,0 of a bigger texture
+    std::vector<uint8_t> packed32((size_t) bw * bh * 8);
+    for (size_t i = 0; i < (size_t) bw * bh; ++i)
+    {
+        const float xy[2] = { FromHalf(((const uint16_t*) packedBig.data())[i * 2]),
+                              FromHalf(((const uint16_t*) packedBig.data())[i * 2 + 1]) };
+        std::memcpy(&packed32[i * 8], xy, 8);
+    }
+    // a motion rectangle smaller than the picture (2/3 of it, RG32F): packed from 0,0 of a bigger texture, and the same
+    // values in a texture of exactly its size
+    const UINT sw = w * 2 / 3, sh = h * 2 / 3;
+    std::vector<uint8_t> smallExact((size_t) sw * sh * 8), smallBig((size_t) bw * bh * 8, 0);
+    for (UINT y = 0; y < bh; ++y)
+        for (UINT x = 0; x < bw; ++x)
+        {
+            uint16_t half[2];
+            motionAt(x, y, half);
+            const float xy[2] = { FromHalf(half[0]), FromHalf(half[1]) };
+            if (x < sw && y < sh)
+                std::memcpy(&smallExact[((size_t) y * sw + x) * 8], xy, 8);
+            const float leak[2] = { x < sw && y < sh ? xy[0] : 40.f, x < sw && y < sh ? xy[1] : -40.f };
+            std::memcpy(&smallBig[((size_t) y * bw + x) * 8], leak, 8);
+        }
+    // another motion over the whole picture: the control, it has to change the picture
+    std::vector<uint8_t> other((size_t) w * h * 4);
+    for (UINT y = 0; y < h; ++y)
+        for (UINT x = 0; x < w; ++x)
+        {
+            uint16_t* rg = (uint16_t*) &other[((size_t) y * w + x) * 4];
+            rg[0] = ToHalf(-4.f * std::cos(y * 0.02f) - 2.f);
+            rg[1] = ToHalf(5.f * std::sin(x * 0.017f) + 3.f);
+        }
     Router router;
     SetupRouter(router, set);
     router.SetState(true, true, pack);
@@ -1285,8 +1317,26 @@ static int ModeCrop(Gpu& g, const wchar_t* pack, int set, UINT w, UINT h, int fr
     auto packedTex = Tex(g, bw, bh, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
     Upload(g, packedTex.Get(), packedBig, D3D12_RESOURCE_STATE_COPY_DEST,
            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    auto packed32Tex =
+        Tex(g, bw, bh, DXGI_FORMAT_R32G32_FLOAT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    Upload(g, packed32Tex.Get(), packed32, D3D12_RESOURCE_STATE_COPY_DEST,
+           D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    auto otherTex = Tex(g, w, h, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    Upload(g, otherTex.Get(), other, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    auto smallExactTex =
+        Tex(g, sw, sh, DXGI_FORMAT_R32G32_FLOAT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    Upload(g, smallExactTex.Get(), smallExact, D3D12_RESOURCE_STATE_COPY_DEST,
+           D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    auto smallBigTex =
+        Tex(g, bw, bh, DXGI_FORMAT_R32G32_FLOAT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    Upload(g, smallBigTex.Get(), smallBig, D3D12_RESOURCE_STATE_COPY_DEST,
+           D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    auto croppedSmall = Tex(g, sw, sh, DXGI_FORMAT_R32G32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                            D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     auto cropped = Tex(g, w, h, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    auto cropped32 = Tex(g, w, h, DXGI_FORMAT_R32G32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                         D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     {
         // born in UAV state; it lives where the engine reads it
         ComPtr<ID3D12CommandAllocator> a;
@@ -1295,12 +1345,18 @@ static int ModeCrop(Gpu& g, const wchar_t* pack, int set, UINT w, UINT h, int fr
         CHECK(g.dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, a.Get(), nullptr, IID_PPV_ARGS(&l)));
         Barrier(l.Get(), cropped.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        Barrier(l.Get(), cropped32.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        Barrier(l.Get(), croppedSmall.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         l->Close();
         ID3D12CommandList* c[] = { l.Get() };
         g.q->ExecuteCommandLists(1, c);
         g.WaitFor(g.Signal());
     }
-    auto run = [&](int source) -> std::vector<uint8_t> // 0 full, 1 rectangle at bx,by, 2 packed from 0,0
+    // 0 full, 1 rectangle at bx,by, 2 packed from 0,0, 3 packed RG32F from 0,0, 4 another motion (control), 5 a 2/3
+    // size RG32F rectangle from 0,0 of a bigger texture, 6 the same values in a texture of exactly that size
+    auto run = [&](int source) -> std::vector<uint8_t>
     {
         auto output = Tex(g, w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                           D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -1321,14 +1377,29 @@ static int ModeCrop(Gpu& g, const wchar_t* pack, int set, UINT w, UINT h, int fr
             CHECK(
                 g.dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, fr.a.Get(), nullptr, IID_PPV_ARGS(&fr.l)));
             ID3D12Resource* m = fullTex.Get();
-            if (source != 0)
+            const UINT mw = source >= 5 ? sw : w, mh = source >= 5 ? sh : h;
+            if (source == 4)
+                m = otherTex.Get();
+            else if (source == 6)
+                m = smallExactTex.Get();
+            else if (source == 5)
+            {
+                DlssNr::CopyMotionRegion(fr.l.Get(), smallBigTex.Get(), croppedSmall.Get(), 0, 0, sw, sh);
+                m = croppedSmall.Get();
+            }
+            else if (source == 3)
+            {
+                DlssNr::CopyMotionRegion(fr.l.Get(), packed32Tex.Get(), cropped32.Get(), 0, 0, w, h);
+                m = cropped32.Get();
+            }
+            else if (source != 0)
             {
                 DlssNr::CopyMotionRegion(fr.l.Get(), source == 1 ? bigTex.Get() : packedTex.Get(), cropped.Get(),
                                          source == 1 ? bx : 0, source == 1 ? by : 0, w, h);
                 m = cropped.Get();
             }
             router.SetHints({ 2, f, false });
-            router.Evaluate(fr.l.Get(), feat, nullptr, colour.Get(), nullptr, m, output.Get(), w, h, w, h, w, h, 0, 0,
+            router.Evaluate(fr.l.Get(), feat, nullptr, colour.Get(), nullptr, m, output.Get(), w, h, w, h, mw, mh, 0, 0,
                             0, 0, 0, f == 1 ? 1 : 0, 1.f, 0, 1.f, 0.f, -1.f, 1, 1.f, 1.f);
             fr.l->Close();
             ID3D12CommandList* c[] = { fr.l.Get() };
@@ -1345,17 +1416,27 @@ static int ModeCrop(Gpu& g, const wchar_t* pack, int set, UINT w, UINT h, int fr
             Eng::releaseDevice(owned.device);
         return out;
     };
-    const auto a = run(0), b = run(1), p = run(2), c2 = run(0);
+    const auto a = run(0), b = run(1), p = run(2), p32 = run(3), ctl = run(4), sm = run(5), smExact = run(6),
+               c2 = run(0);
     const UINT64 bad = g.Errors(true);
     const bool deterministic = !a.empty() && Fnv(a) == Fnv(c2);
-    const bool same = !a.empty() && Fnv(a) == Fnv(b) && Fnv(a) == Fnv(p);
-    printf("full texture %016llx | crop of %ux%u at %u,%u %016llx | packed from 0,0 %016llx | full again %016llx\n",
+    const bool same = !a.empty() && Fnv(a) == Fnv(b) && Fnv(a) == Fnv(p) && Fnv(a) == Fnv(p32);
+    // the control: a different motion must give a different picture, or this test could not tell a copy from nothing
+    const bool controlDiffers = !ctl.empty() && Fnv(ctl) != Fnv(a);
+    // a motion smaller than the picture: the rectangle of a bigger texture gives what a texture of its own size gives
+    const bool smallSame = !sm.empty() && Fnv(sm) == Fnv(smExact);
+    printf("full texture %016llx | crop of %ux%u at %u,%u %016llx | packed from 0,0 %016llx | packed RG32F %016llx | "
+           "another motion %016llx | 2/3 rectangle %016llx vs exact size %016llx | full again %016llx\n",
            (unsigned long long) Fnv(a), bw, bh, bx, by, (unsigned long long) Fnv(b), (unsigned long long) Fnv(p),
-           (unsigned long long) Fnv(c2));
-    printf("RESULT crop: crop and packed %s the full texture; full runs are %s; debug-layer errors %llu => %s\n",
-           same ? "equal" : "DIFFER from", deterministic ? "repeatable" : "NOT repeatable", bad,
-           (same && deterministic && !bad) ? "PASS" : "FAIL");
-    return (same && deterministic && !bad) ? 0 : 1;
+           (unsigned long long) Fnv(p32), (unsigned long long) Fnv(ctl), (unsigned long long) Fnv(sm),
+           (unsigned long long) Fnv(smExact), (unsigned long long) Fnv(c2));
+    printf("RESULT crop: crop and packed %s the full texture; another motion %s; 2/3 rectangle %s the exact-size one; "
+           "full runs "
+           "are %s; debug-layer errors %llu => %s\n",
+           same ? "equal" : "DIFFER from", controlDiffers ? "differs" : "does NOT differ",
+           smallSame ? "equals" : "DIFFERS from", deterministic ? "repeatable" : "NOT repeatable", bad,
+           (same && smallSame && deterministic && controlDiffers && !bad) ? "PASS" : "FAIL");
+    return (same && smallSame && deterministic && controlDiffers && !bad) ? 0 : 1;
 }
 
 // fail: a real engine evaluation refused (the evaluation's size differs from the feature's): that frame is reported as

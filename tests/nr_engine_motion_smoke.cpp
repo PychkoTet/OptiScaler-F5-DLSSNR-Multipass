@@ -72,6 +72,74 @@ int main()
     CHECK(Decide(0, 0, DXGI_FORMAT_R16G16_FLOAT, 0, 0, 0, 0).plan == Plan::Refuse);
     CHECK(Decide(3840, 2160, DXGI_FORMAT_R32G32B32A32_FLOAT, 3000, 0, 1920, 1080).plan == Plan::Refuse);
 
+    // An array or multisampled texture is not a plain motion texture
+    CHECK(Decide(1920, 1080, DXGI_FORMAT_R16G16_FLOAT, 0, 0, 1920, 1080, 2, 1).plan == Plan::Refuse);
+    CHECK(Decide(1920, 1080, DXGI_FORMAT_R16G16_FLOAT, 0, 0, 1920, 1080, 1, 4).plan == Plan::Refuse);
+    CHECK(Decide(1920, 1080, DXGI_FORMAT_R16G16_SNORM, 0, 0, 1920, 1080, 6, 1).plan == Plan::Refuse);
+
+    // Textures kept per size: reuse, a free slot, then the one used longest ago
+    {
+        const DXGI_FORMAT f = DXGI_FORMAT_R16G16_FLOAT;
+        unsigned long long tick = 0;
+        // what the host does with a choice
+        auto use = [&](Slot (&slots)[kSlots], unsigned w, unsigned h, DXGI_FORMAT fmt)
+        {
+            const Choice c = Choose(slots, w, h, fmt);
+            if (!c.hit)
+            {
+                slots[c.index] = {};
+                slots[c.index].used = true;
+                slots[c.index].width = w;
+                slots[c.index].height = h;
+                slots[c.index].format = fmt;
+            }
+            slots[c.index].lastUse = ++tick;
+            return c;
+        };
+        Slot slots[kSlots];
+        // four sizes fill four free slots, nothing evicted
+        for (unsigned i = 0; i < 4; ++i)
+        {
+            const Choice c = use(slots, 1000 + i, 600, f);
+            CHECK(!c.hit && !c.evict && c.index == (int) i);
+        }
+        // each of them is a hit afterwards, any number of times
+        for (int round = 0; round < 3; ++round)
+            for (unsigned i = 0; i < 4; ++i)
+                CHECK(use(slots, 1000 + i, 600, f).hit);
+        // the same size in another format is another texture, and takes the one used longest ago (1000)
+        const Choice other = use(slots, 1000, 600, DXGI_FORMAT_R32G32_FLOAT);
+        CHECK(!other.hit && other.evict && other.index == 0);
+        // the evicted size is a miss now, and takes the next oldest (1001)
+        const Choice back = use(slots, 1000, 600, f);
+        CHECK(!back.hit && back.evict && back.index == 1);
+
+        // least recently used is picked by use, not by position
+        Slot lru[kSlots];
+        for (int i = 0; i < kSlots; ++i)
+        {
+            lru[i].used = true;
+            lru[i].width = 100 + i;
+            lru[i].height = 50;
+            lru[i].format = f;
+            lru[i].lastUse = 10 + i;
+        }
+        lru[2].lastUse = 3;
+        const Choice e = Choose(lru, 999, 50, f);
+        CHECK(!e.hit && e.evict && e.index == 2);
+        lru[2].lastUse = 99;
+        lru[0].lastUse = 1;
+        CHECK(Choose(lru, 999, 50, f).index == 0);
+
+        // a game cycling through three resolutions never evicts
+        Slot dyn[kSlots];
+        int evictions = 0;
+        for (int frame = 0; frame < 60; ++frame)
+            if (use(dyn, 900 + 40 * (frame % 3), 500, f).evict)
+                ++evictions;
+        CHECK(evictions == 0);
+    }
+
     if (g_fail == 0)
         std::printf("PASS\n");
     return g_fail == 0 ? 0 : 1;

@@ -144,7 +144,12 @@ def weights_tag(name):
     return int(m.group(1)) if m else None  # the "_trained" files have none: the host reads them with 10 and 11 too
 
 
-def build(files, host_version, files_version, entry):
+def kept_model_b(text):
+    """The Model B lines of a list (model_b= and fileb.N=): they are ours, not in his folder, so a rewrite keeps them."""
+    return [l for l in text.replace("\r\n", "\n").split("\n") if re.match(r"(model_b=|fileb\.\d+=)", l)]
+
+
+def build(files, host_version, files_version, entry, have=""):
     set_name, kind, weights, prefix, gpu, what = entry
     wanted = {number for _, number in weights}
     lines = [
@@ -179,6 +184,7 @@ def build(files, host_version, files_version, entry):
         lines.append(line)
     if n == 0:
         raise Stop("no files for %s: his folder layout changed" % set_name)
+    lines += kept_model_b(have)
     return "\r\n".join(lines) + "\r\n"
 
 
@@ -196,6 +202,10 @@ def host_files():
     if not out:
         raise Stop("no blob ids in SOURCE.txt")
     return out
+
+
+# The host files our own edits touch (wilsjo/SOURCE.txt lists the edits)
+OUR_EDITS = {"NrHost.cpp", "NrHost.h", "NrHostPlan.h"}
 
 
 def take_host(tag, commit, changed):
@@ -260,7 +270,7 @@ def run(args):
         if (entry[1], tag) in HOLD and not changed:
             print("%-15s kept as it is: %s" % (entry[0], HOLD[entry[1], tag]))
             continue
-        text = build(files, new_host, tag, entry)
+        text = build(files, new_host, tag, entry, have)
         old, new = listed(have), listed(text)
         print("%-15s %d files: %d changed, %d new, %d gone" % (
             entry[0], len(new), sum(old[k] != new[k] for k in old.keys() & new.keys()), len(new.keys() - old.keys()),
@@ -281,6 +291,11 @@ def run(args):
     if changed:
         if not args.take_host:
             raise Stop("his host source changed: use --take-host, then read the diff and rebuild the plugin")
+        edited = [c[2] for c in changed if c[2] in OUR_EDITS]
+        if edited and not args.drop_our_edits:
+            raise Stop("his changed files %s carry our edits (RTX 20 kernels, the fixes folder, the Model B blendweight "
+                       "line): copying them would drop those. Merge his change by hand, or add --drop-our-edits and put "
+                       "the edits back from SOURCE.txt afterwards" % ", ".join(edited))
         take_host(tag, commit, changed)
     for target, text in texts:
         write_text(target, text)
@@ -296,6 +311,8 @@ def main():
     ap.add_argument("--folder", help="a local copy of that release's nvfp4 folder")
     ap.add_argument("--write", action="store_true", help="write the lists")
     ap.add_argument("--take-host", action="store_true", help="with --write: also copy his changed host source")
+    ap.add_argument("--drop-our-edits", action="store_true",
+                    help="with --take-host: copy over the files that carry our edits too (RTX 20, fixes folder, blendweight)")
     ap.add_argument("--pack", metavar="ZIP", help="only zip the lists that are there, for players")
     try:
         return run(ap.parse_args())

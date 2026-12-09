@@ -3,9 +3,9 @@
 //
 // The engine reads a texture of the motion's own size, starting at 0,0, in a format it takes (RG16F, RG32F or RGBA16F;
 // engine_nvfp4/shim.cpp SupportedMotionFormat is the same list and must stay so). The game's motion often is not that:
-// a rectangle of a bigger texture, the packed motion of Compress screen edges (allocated for the biggest picture, only
-// a part used), or a format such as RG16 SNORM or RGBA32F. One step before the pass makes it fit (DlssNr_Dx12.cpp
-// EngineMotionFor); nothing is copied when it already does.
+// a rectangle of a bigger texture (the render-size guides of a game that upscales), the packed motion of Compress
+// screen edges when it is allocated for a bigger picture than the one used, or a format such as RG16 SNORM or RGBA32F.
+// One step before the pass makes it fit (DlssNr_Dx12.cpp EngineMotionFor); nothing is copied when it already does.
 
 #include <dxgiformat.h>
 
@@ -58,12 +58,13 @@ struct Decision
 
 // textureW/H and format: the texture holding the motion; baseX/Y and width/height: the rectangle of it that is the
 // motion (the whole texture when the game made it so).
+// An array texture or a multisampled one is not a plain motion texture: refused.
 inline Decision Decide(unsigned textureW, unsigned textureH, DXGI_FORMAT format, unsigned baseX, unsigned baseY,
-                       unsigned width, unsigned height)
+                       unsigned width, unsigned height, unsigned arraySize = 1, unsigned sampleCount = 1)
 {
     Decision d;
-    if (width == 0 || height == 0 || textureW == 0 || textureH == 0 || baseX > textureW || baseY > textureH ||
-        width > textureW - baseX || height > textureH - baseY)
+    if (arraySize != 1 || sampleCount != 1 || width == 0 || height == 0 || textureW == 0 || textureH == 0 ||
+        baseX > textureW || baseY > textureH || width > textureW - baseX || height > textureH - baseY)
         return d;
 
     const bool whole = baseX == 0 && baseY == 0 && width == textureW && height == textureH;
@@ -78,5 +79,54 @@ inline Decision Decide(unsigned textureW, unsigned textureH, DXGI_FORMAT format,
         d.format = kConvertedFormat;
     }
     return d;
+}
+
+// The textures made for the engine, kept per size and format so a game that changes its resolution every few frames
+// (dynamic resolution) does not make and park one each time. The last kSlots are kept; a new one takes a free slot,
+// else the one used longest ago.
+inline constexpr int kSlots = 4;
+
+struct Slot
+{
+    bool used = false;
+    unsigned width = 0, height = 0;
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    unsigned long long lastUse = 0;
+};
+
+struct Choice
+{
+    int index = 0;
+    bool hit = false;   // the slot already holds this size and format
+    bool evict = false; // the slot holds another one that has to be parked first
+};
+
+// tick: a counter that grows with every use (the slot chosen is stamped with it by the caller)
+inline Choice Choose(const Slot (&slots)[kSlots], unsigned width, unsigned height, DXGI_FORMAT format)
+{
+    Choice c;
+    int oldest = 0;
+    int firstFree = -1;
+    for (int i = 0; i < kSlots; ++i)
+    {
+        if (slots[i].used && slots[i].width == width && slots[i].height == height && slots[i].format == format)
+        {
+            c.index = i;
+            c.hit = true;
+            return c;
+        }
+        if (!slots[i].used && firstFree < 0)
+            firstFree = i;
+        if (slots[i].used && (!slots[oldest].used || slots[i].lastUse < slots[oldest].lastUse))
+            oldest = i;
+    }
+    if (firstFree >= 0)
+    {
+        c.index = firstFree;
+        return c;
+    }
+    c.index = oldest;
+    c.evict = true;
+    return c;
 }
 } // namespace DlssNr::EngineMotion

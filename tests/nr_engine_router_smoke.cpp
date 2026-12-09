@@ -794,6 +794,13 @@ int main()
         r.SetModelB(true, L"C:/set/modelB", 4); // another Model B weights number: B waits, A does not
         CHECK(r.HoldCreate(dev, 2, t0 + seconds(10)) && !r.HoldCreate(dev, 1, t0 + seconds(10)));
         CHECK(!r.HoldCreate(dev, 0, t0 + seconds(10))); // a pass on the DLL never waits
+        // An extra pass behind a live engine pass 1 never waits (the old weights cannot leave while pass 1 lives); behind
+        // a pass 1 on the DLL it waits as before
+        {
+            int notOurs = 0;
+            CHECK(!r.HoldCreateExtraPass(a, dev, 2, t0 + seconds(10)));
+            CHECK(r.HoldCreateExtraPass(&notOurs, dev, 2, t0 + seconds(10)));
+        }
         // Several passes at once (pass 1 on Preset B, pass 2 on Preset A with changed Model A weights): the wait is for
         // any of them, one clock, and never longer than the one limit
         r.SetModelB(true, L"C:/set/modelB", 3);
@@ -828,6 +835,23 @@ int main()
         CHECK(!r.ModelBFailed() && r.ModelBReady() && r.PassRunsOnEngine(2));
         void* again = CreateOn(r, 2, dev);
         CHECK(r.Owns(again));
+        // The same failure with motion the engine could not be handed (the host says so with the hint): it is every
+        // pass's failure, so the whole engine goes once and Model B is not blamed first
+        {
+            EvalHints noMotion;
+            noMotion.motionFits = false;
+            r.SetHints(noMotion);
+            PluginStub<1>::failEvals = true;
+            CHECK(Eval(r, again) == 0);
+            PluginStub<1>::failEvals = false;
+            CHECK(r.TakeEvalFailure() && r.FailedEarlier() && !r.ModelBFailed() && !r.WouldRun());
+            // the page's check of the set again brings the engine back (Retry alone only clears Model B)
+            r.Retry();
+            r.SetHints(EvalHints {});
+            r.SetState(true, true, L"C:/pack/int8");
+            r.SetModelB(true, L"C:/set/modelB", 5);
+            CHECK(r.WouldRun() && !r.FailedEarlier() && !r.ModelBFailed() && r.PassRunsOnEngine(2));
+        }
         // A Model B evaluation that fails drops Model B only (the frame passes through once); Model A goes on
         PluginStub<1>::failEvals = true;
         CHECK(Eval(r, again) == 0);
