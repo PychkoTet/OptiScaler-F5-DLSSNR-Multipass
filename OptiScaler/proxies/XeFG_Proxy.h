@@ -254,9 +254,10 @@ class XeFGProxy
                     routesMarkers();
                 // Not Intel's: tells f5low.dll once that this OptiScaler keeps the cap in its own limiter while XeLL is
                 // told fewer generated frames than are shown (f5lowXellCountShort, read at each cap decision), so above
-                // XeLL's 3 generated frames f5low may keep XeLL's frame generation on (XL26). Before any context is made.
-                if (const auto keepsCap = (PFN_HostRoutesMarkers) KernelBaseProxy::GetProcAddress_()(
-                        _dll, "f5lowHostKeepsShortXellCap");
+                // XeLL's 3 generated frames f5low may keep XeLL's frame generation on (XL26). Before any context is
+                // made.
+                if (const auto keepsCap =
+                        (PFN_HostRoutesMarkers) KernelBaseProxy::GetProcAddress_()(_dll, "f5lowHostKeepsShortXellCap");
                     keepsCap != nullptr)
                 {
                     _xellCountShort =
