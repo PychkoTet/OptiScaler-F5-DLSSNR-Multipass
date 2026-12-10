@@ -74,6 +74,8 @@ class InputCommon
     inline static std::atomic<std::chrono::steady_clock::rep> failed_time = 0; // steady_clock ticks
     // The device it failed on: on Vulkan what the device has doesn't change, it isn't tried again there
     inline static std::atomic<IUnknown*> failed_device = nullptr;
+    // The wanted output could not start but a fallback of the plan runs: it is not retried every 10 s
+    inline static std::atomic_bool failed_fallback_running = false;
     inline static std::atomic_uint64_t last_present_start_frame_id = 0;
     inline static std::atomic_uint32_t delay_deinit = 0;
     inline static std::array<SleepMode, static_cast<size_t>(LowLatencyInput::_)> sleep_mode_copies {};

@@ -191,6 +191,7 @@ bool InputCommon::init_tech(IUnknown* pDevice, API api, LowLatencyMode desiredMo
     }
 
     std::shared_ptr<LowLatencyTech> tech;
+    bool desiredCouldNotStart = false;
 
     for (auto mode : tries)
     {
@@ -205,6 +206,24 @@ bool InputCommon::init_tech(IUnknown* pDevice, API api, LowLatencyMode desiredMo
         }
 
         LOG_INFO("LowLatency algo {} could not start", magic_enum::enum_name(mode));
+
+        if (mode == desiredMode)
+            desiredCouldNotStart = true;
+    }
+
+    // The wanted output could not start but a later try of the plan did (Anti-Lag 2 on a GPU without it, then XeLL).
+    // Without a note of it the next call sees "active output != wanted output" and tears the working fallback down
+    // to try the same thing again, on every call. Note it like the "nothing started" case below does.
+    if (tech != nullptr && desiredCouldNotStart && tech->get_mode() != desiredMode)
+    {
+        failed_output = desiredMode;
+        failed_time = std::chrono::steady_clock::now().time_since_epoch().count();
+        failed_device = pDevice;
+        failed_fallback_running = true;
+    }
+    else if (tech != nullptr && !desiredCouldNotStart)
+    {
+        failed_fallback_running = false;
     }
 
     if (tech == nullptr)
@@ -613,7 +632,8 @@ bool InputCommon::update_low_latency_tech(IUnknown* pDevice, API api, std::optio
     const auto failedAt = std::chrono::steady_clock::time_point(std::chrono::steady_clock::duration(failed_time.load()));
     const bool failedHere = desiredMode == failed_output && (api != API::Vulkan || failed_device.load() == pDevice);
     const bool failedRecently =
-        failedHere && (api == API::Vulkan || std::chrono::steady_clock::now() - failedAt < std::chrono::seconds(10));
+        failedHere && (api == API::Vulkan || failed_fallback_running.load() ||
+                       std::chrono::steady_clock::now() - failedAt < std::chrono::seconds(10));
 
     if (failedRecently && (currently_active_tech.load() != nullptr || plan.xefgOwnXell))
         return true;
@@ -1754,7 +1774,10 @@ void InputCommon::device_released(IUnknown* pDevice, bool alive)
 
     // A new device at the same address starts over
     if (pDevice != nullptr && failed_device.load() == pDevice)
+    {
         failed_device = nullptr;
+        failed_fallback_running = false;
+    }
 
     std::scoped_lock lock(g_lowLatency2FailedMutex);
     g_lowLatency2Failed.erase((VkDevice) pDevice);
